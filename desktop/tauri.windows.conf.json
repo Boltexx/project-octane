@@ -1,0 +1,31 @@
+{
+  "mainBinaryName": "Octane Browser",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Octane Browser",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 680,
+        "minHeight": 480,
+        "decorations": false,
+        "shadow": true,
+        "transparent": true
+      }
+    ]
+  },
+  "bundle": {
+    "resources": { "icons/icon.ico": "octane-browser-s2.ico" },
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh",
+        "installMode": "currentUser",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp"
+      }
+    }
+  }
+}

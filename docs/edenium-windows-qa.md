@@ -1,0 +1,85 @@
+# Octane Browser regression suite for Windows
+
+Use the same normal profile and executable for successive manual checks. Do not copy
+cookies or use a personal account in an automated run. Record the executable hash,
+Windows build, WebView2 version, profile name, blocker/extension state, and results.
+
+## Automated
+
+From the repository root with the locked dependencies installed:
+
+```powershell
+pnpm -C frame test --testTimeout 30000
+pnpm -C frame test:component AboutPage AboutLinksWindows UpdateCards HistoryPage HistoryPanel DownloadsList DownloadStatus ProfilesLook WebExtensionManager ImportBrowserData
+cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
+cargo test --locked -p zephium-desktop --lib
+node --test scripts/qualification/session-cookies.test.mjs
+cargo run --locked -p zephium-engine --features native-agentic-semantic-probe --bin windows-cookie-persistence-control -- --http-response
+pnpm -C frame build
+pnpm -C desktop exec tauri build --debug --no-bundle --features file-workflows-qa --config tauri.files-qa.windows.conf.json --no-sign
+node scripts/qualification/windows-sessions.mjs
+pnpm -C desktop exec tauri build --features custom-protocol --no-bundle
+```
+
+By default, the component tests need the Chromium version installed by
+`pnpm -C frame exec playwright install --only-shell chromium`. An explicit
+local binary can be selected with `EDENIUM_TEST_CHROMIUM`. Record when this
+substitution is used.
+
+The command above checks the release surfaces. Running `pnpm -C frame test:component`
+without file filters also exercises inherited Work and account components that
+are outside Octane Browser's release UI.
+
+The Windows cookie control runs a hidden WebView2 instance with a fresh data
+directory. With `--http-response` it receives a persistent HttpOnly cookie from
+a loopback server, closes the native browser process group and checks the cookie
+after reopening the same directory. For long paths, compare `--long-udf`
+(raw Win32 path) with `--browser-long-udf` (the browser's verified path
+projection). Both must resolve to the original disposable directory. These
+checks cover WebView2 in isolation.
+
+The store test `new_profile_session_survives_abrupt_exit_before_normal_debounce`
+exits a child process without shutdown after the store actor has handled a new
+profile snapshot. It reopens SQLite and checks the whole session, including
+profile IDs, tabs, active item and split layout, for both first run and a second
+profile. This covers the storage boundary only.
+
+The session runner launches only `OctaneBrowserFilesQA.exe`. It owns a loopback
+fixture and two fresh application data roots under `target/edenium-qa`.
+It exercises a login redirect, normal closes, three restarts,
+HttpOnly persistent cookies, local storage, and IndexedDB. It compares a
+second isolated data root and verifies that logout stays in effect after
+restart. Report version 2 checks the first navigation (`arrivalMatches`) and
+the subsequent report (`loginMatches`) separately. The second restart rotates
+the synthetic cookie only if the previous value arrived. The third restart
+must send the replacement. No cookie values are included in the report.
+At the end it also checks both test roots for leftover privileged
+runtime generations. Session-only cookie presence is reported separately because it
+depends on the WebView2 session restoration behavior. The loopback fixture
+does not cover third-party cookies, the Google account backend, or switching
+between profiles inside one process. Each run also saves a `results.json` in
+its `target/edenium-qa/sessions-*` directory, including runs ending in an
+error; the terminal prints its exact path. It contains only synthetic fixture
+results, the tested executable's path and SHA-256, and any runner error. The
+same directory contains bounded `stderr-<stage>.log` files for the isolated
+browser launches, including shutdown diagnostics for nonzero exits.
+
+## Native acceptance
+
+| Area | Procedure and expected result |
+| --- | --- |
+| Startup and taskbar | Launch `target/release/Octane Browser.exe`, pin it, close and reopen from the pin. The window opens as Octane Browser and the rounded icon stays the same. |
+| Existing profile | Open the updated executable with an existing Edenium profile. Settings, tabs, profile names, history, and bookmarks are still present. |
+| YouTube sign-in | With an authorized test account in a normal profile, log in, play a video, close via the window button, and reopen from the same pin. Repeat three times and after signing out and in to Windows. Compare with the blocker and VPN disabled, then enable each individually. Record whether the site is logged out or silently recovers on refresh. |
+| Profiles and private window | Sign in to a test site in profile A. Switch A → B → A. Only A remains signed in. Close a private window and open a fresh one. Its test session is gone. |
+| Clearing browsing data | Clear site data only in the chosen test profile and confirm the test login clears there. Repeat with history only. History clearing does not remove site login data. |
+| Discord and popups | Start HaulMP sign-in from a click, confirm Discord opens in front, then complete or cancel. A completed flow returns to HaulMP and a cancelled flow leaves the original tab usable. Repeat with the blocker off. |
+| Bitwarden | Install, unlock with a test vault, use autofill on a test form, pin and restart. The extension is enabled only in the profile where it was installed. |
+| Surfshark | Install via Octane Browser's extensions manager, connect and disconnect, then restart. Repeat in a second profile while the first profile is open. Compare the observed network exit and the displayed state. |
+| History and bookmarks | Press Ctrl+H, search and remove one test visit. Import a generated Netscape HTML bookmark tree and repeat after restart. |
+| Downloads | Press Ctrl+J. Cover normal, redirected, cancelled and interrupted downloads, then restart. Check the dialog is in front with the more detailed [file workflow matrix](file-workflows-windows-qa.md). |
+| Onboarding and About | Complete onboarding with a fresh disposable profile. Sign-in to a browser account, Work, AI, and upstream service links are absent. About identifies Zephium as the upstream source. |
+| Packaging | Run `pnpm -C desktop exec tauri build --bundles nsis --no-sign` once an installer is needed. Verify install, upgrade, pin, and uninstall on a disposable Windows user. |
+
+Use **pass**, **fail**, or **blocked** for each row. A synthetic persistence
+pass does not establish that Google keeps its own login valid.
