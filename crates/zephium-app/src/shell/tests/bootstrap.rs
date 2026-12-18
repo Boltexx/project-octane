@@ -115,6 +115,69 @@ fn new_tab_startup_at_the_item_limit_keeps_the_restored_active_tab() {
 }
 
 #[test]
+fn crash_restores_regular_tabs_and_focus_without_private_pages() {
+    use zephium_store::SqliteStore;
+
+    const CHILD: &str = "OCTANE_TEST_CRASH_IN_PRIVATE_WINDOW";
+    const CRASH: i32 = 43;
+    if std::env::var_os(CHILD).is_some() {
+        let root = std::env::current_dir().unwrap().join("browser");
+        std::fs::create_dir(&root).unwrap();
+        let store = Arc::new(SqliteStore::open(&root).unwrap());
+        assert!(store.set_app_setting("tabs.startup".into(), "continue".into()));
+        assert!(store.flush());
+        let (mut shell, _, screen) = setup_with(store.clone());
+        shell.handle(Command::Bootstrap);
+        let first = active_id(&screen);
+        navigate_and_commit(&mut shell, first, "first.example");
+        shell.handle(Command::Open);
+        let second = active_id(&screen);
+        navigate_and_commit(&mut shell, second, "second.example");
+        shell.handle(Command::Activate(first));
+        shell.handle(Command::Run("window.newPrivate".into()));
+        assert!(shell.private_shown());
+        navigate_and_commit(&mut shell, active_id(&screen), "private.example");
+        // Establish a durable checkpoint while private browsing is in front.
+        // No shutdown command or destructor may fix it up on exit.
+        shell.persist();
+        assert!(store.flush());
+        std::process::exit(CRASH);
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "shell::tests::bootstrap::crash_restores_regular_tabs_and_focus_without_private_pages",
+        ])
+        .current_dir(root.path())
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(CRASH));
+    let store = Arc::new(SqliteStore::open(root.path().join("browser")).unwrap());
+    let SessionLoad::Loaded { state, .. } = store.load_session() else {
+        panic!("no session after abrupt process exit");
+    };
+    assert_eq!(state.profiles.len(), 1);
+    assert_eq!(state.items.len(), 2);
+    let (mut shell, _, screen) = setup_with(store);
+    shell.handle(Command::Bootstrap);
+    assert!(!shell.private_shown());
+    let restored = last(&screen);
+    assert_eq!(restored.tabs.len(), 2);
+    assert_eq!(
+        restored.tabs[0].url.as_deref(),
+        Some("https://first.example/")
+    );
+    assert_eq!(
+        restored.tabs[1].url.as_deref(),
+        Some("https://second.example/")
+    );
+    assert_eq!(restored.active.as_ref(), Some(&restored.tabs[0].id));
+}
+
+#[test]
 fn restart_preserves_ids_actives_and_splits() {
     let store = Arc::new(FakeStore::default());
     store

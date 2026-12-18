@@ -14,6 +14,10 @@ pnpm -C frame test:component AboutPage AboutLinksWindows UpdateCards HistoryPage
 cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
 cargo test --locked -p zephium-desktop --lib
 node --test scripts/qualification/session-cookies.test.mjs
+node --test scripts/qualification/session-fixture.test.mjs
+node --test scripts/qualification/windows-popup-input.test.mjs
+cargo test --locked -p zephium-app --lib shell::tests::bootstrap shell::tests::tabs shell::tests::profiles shell::tests::persistence
+cargo test --locked -p zephium-engine --lib native_download_staging_and_media_capabilities -- --ignored
 cargo run --locked -p zephium-engine --features native-agentic-semantic-probe --bin windows-cookie-persistence-control -- --http-response
 pnpm -C frame build
 pnpm -C desktop exec tauri build --debug --no-bundle --features file-workflows-qa --config tauri.files-qa.windows.conf.json --no-sign
@@ -32,8 +36,10 @@ are outside Octane Browser's release UI.
 
 The Windows cookie control runs a hidden WebView2 instance with a fresh data
 directory. With `--http-response` it receives a persistent HttpOnly cookie from
-a loopback server, closes the native browser process group and checks the cookie
-after reopening the same directory. For long paths, compare `--long-udf`
+a loopback server. Each of three restarts must send the right cookie on the
+first request. The server replaces it on restart two and checks the new
+value on restart three. The native browser group must exit between runs.
+For long paths, compare `--long-udf`
 (raw Win32 path) with `--browser-long-udf` (the browser's verified path
 projection). Both must resolve to the original disposable directory. These
 checks cover WebView2 in isolation.
@@ -42,7 +48,15 @@ The store test `new_profile_session_survives_abrupt_exit_before_normal_debounce`
 exits a child process without shutdown after the store actor has handled a new
 profile snapshot. It reopens SQLite and checks the whole session, including
 profile IDs, tabs, active item and split layout, for both first run and a second
-profile. This covers the storage boundary only.
+profile. The shell test `crash_restores_regular_tabs_and_focus_without_private_pages`
+also reopens a real SQLite checkpoint after abrupt exit while private browsing
+was active. It checks the regular tab order and selection with startup set to
+Continue. It uses a test renderer. The popup input test uses Playwright Chromium
+with a simulated WebView2 message receiver. Verify provider sign-in separately.
+
+The fixture test runs the login, rotation, profile isolation, and logout
+sequence independently in Playwright Chromium with two disposable profiles.
+It checks the test server before running the full application.
 
 The session runner launches only `OctaneBrowserFilesQA.exe`. It owns a loopback
 fixture and two fresh application data roots under `target/edenium-qa`.

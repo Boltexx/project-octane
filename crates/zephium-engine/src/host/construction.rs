@@ -1390,9 +1390,12 @@ impl EngineHost {
             let popup_app_link = app_link.clone();
             let popup_policy = popup_policy.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
-                let committed = tracker.committed_snapshot().map(|(_, committed)| committed);
-                let committed = committed.as_deref();
-                features.user_initiated = popup_policy.admits(features.user_initiated, committed);
+                let committed = tracker.committed_snapshot();
+                features.user_initiated = popup_policy.admits(
+                    features.user_initiated,
+                    committed.as_ref().map(|(_, url)| url.as_str()),
+                    committed.as_ref().map(|(epoch, _)| *epoch),
+                );
                 if features.user_initiated && popup_app_link(&url, true) {
                     return wry::NewWindowResponse::Deny;
                 }
@@ -1460,13 +1463,14 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             let activation = popup_policy.activation();
+            let input_navigation = navigation.clone();
             let token = ItemId::generate().to_string();
             let activation_script = super::popup_sites::trusted_input_script(&token);
             builder = builder
                 .with_ipc_handler(move |message| {
                     if message.body().as_str() == token.as_str() {
                         let source = message.uri().to_string();
-                        activation.record(&source);
+                        activation.record(&source, input_navigation.current_committed());
                     }
                 })
                 .with_initialization_script_for_main_only(activation_script, true);

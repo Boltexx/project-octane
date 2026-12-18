@@ -2086,7 +2086,7 @@ fn apply_projection(view: &mut ItemsState, p: Projection) {
     }
 }
 
-pub(super) fn setup_with(store: Arc<FakeStore>) -> (Shell, Arc<FakeEngine>, Screen) {
+pub(super) fn setup_with(store: SharedStore) -> (Shell, Arc<FakeEngine>, Screen) {
     let engine = Arc::new(FakeEngine::default());
     let screen: Screen = Arc::new(Mutex::new(ItemsState {
         projection_revision: String::new(),

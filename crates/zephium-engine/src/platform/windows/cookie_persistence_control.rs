@@ -82,7 +82,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
         if flag == "--http-response" {
             // Exercise a server-set HttpOnly cookie without running the Work
             // scenarios or opening any existing profile.
-            let server = CookieServer::start()?;
+            let server = CookieServer::start(true)?;
             let outcome = control(
                 None,
                 "default-http",
@@ -90,10 +90,9 @@ pub(crate) fn run() -> Result<(), &'static str> {
             );
             let requests = server.finish();
             outcome?;
-            return match requests? {
-                0 => Err("cookie_control_server_no_seed"),
-                _ => Ok(()),
-            };
+            return (requests? == 4)
+                .then_some(())
+                .ok_or("cookie_control_incomplete_restarts");
         }
         return Err("invalid_arguments");
     }
@@ -126,7 +125,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
         ControlEnvironment::WorkHttpLoopback,
     )?;
     for (label, metadata) in [("work-http-response", false), ("work-http-metadata", true)] {
-        let server = CookieServer::start()?;
+        let server = CookieServer::start(false)?;
         let response_target = zephium_agentic::ContextNavigationTarget::parse(&format!(
             "http://127.0.0.1:{}/seed",
             server.port
@@ -230,28 +229,23 @@ fn control(
     };
     let host = ProbeHostWindow::new().map_err(|_| "cookie_control_window")?;
     let mut binding = ControlBinding::default();
-    let outcome = (|| {
+    let cycles = if name.is_none() && matches!(options, ControlEnvironment::WorkHttpResponse(_)) {
+        4
+    } else {
+        2
+    };
+    let outcome = (0..cycles).try_for_each(|round| {
         cycle(
             &host,
             &udf_directory,
             name,
             label,
-            true,
-            &mut binding,
-            options,
-            store.as_ref(),
-        )?;
-        cycle(
-            &host,
-            &udf_directory,
-            name,
-            label,
-            false,
+            round,
             &mut binding,
             options,
             store.as_ref(),
         )
-    })();
+    });
     drop(host);
     drop(binding);
     drop(store);
@@ -281,11 +275,12 @@ fn cycle(
     directory: &Path,
     name: Option<&str>,
     label: &'static str,
-    initial: bool,
+    round: u8,
     binding: &mut ControlBinding,
     options: ControlEnvironment,
     store: Option<&Rc<super::super::agent_context::WorkStoreSeed>>,
 ) -> Result<(), &'static str> {
+    let initial = round == 0;
     let udf_argument = if matches!(options, ControlEnvironment::VerbatimUserDataFolder) {
         directory
             .canonicalize()
@@ -311,14 +306,19 @@ fn cycle(
     let loaded = Rc::new(Cell::new(false));
     let callback_loaded = loaded.clone();
     let expected_response = match options {
-        ControlEnvironment::WorkHttpResponse(port) | ControlEnvironment::WorkHttpMetadata(port) => {
+        ControlEnvironment::WorkHttpResponse(port) if !initial && name.is_none() => {
+            Some(format!("http://127.0.0.1:{port}/verify{round}"))
+        }
+        ControlEnvironment::WorkHttpResponse(port) | ControlEnvironment::WorkHttpMetadata(port)
+            if initial =>
+        {
             Some(format!("http://127.0.0.1:{port}/seed"))
         }
         _ => None,
     };
     let failed = Rc::new(Cell::new(false));
     let callback_failed = failed.clone();
-    let navigation_expected = expected_response;
+    let navigation_expected = expected_response.clone();
     let mut builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url("about:blank")
         .with_incognito(false)
@@ -549,27 +549,23 @@ fn cycle(
             .map_err(|_| "cookie_control_manager")?;
         // SAFETY: CookieManager returns an owned COM reference for this controller.
         let manager = unsafe { core.CookieManager() }.map_err(|_| "cookie_control_manager")?;
-        if initial {
-            if query(&manager, options)? != (0, false, false) {
-                return Err("cookie_control_fresh_not_empty");
-            }
-            if let ControlEnvironment::WorkHttpResponse(port)
-            | ControlEnvironment::WorkHttpMetadata(port) = options
-            {
-                view.load_url(&format!("http://127.0.0.1:{port}/seed"))
-                    .map_err(|_| "cookie_control_http_navigation")?;
-                let deadline = Instant::now() + QUERY_TIMEOUT;
-                while !loaded.get() {
-                    if failed.get() {
-                        return Err("cookie_control_http_navigation_failed");
-                    }
-                    if Instant::now() >= deadline || !pump_browser_exit_callbacks(deadline) {
-                        return Err("cookie_control_http_load");
-                    }
+        if initial && query(&manager, options)? != (0, false, false) {
+            return Err("cookie_control_fresh_not_empty");
+        }
+        if let Some(target) = expected_response {
+            view.load_url(&target)
+                .map_err(|_| "cookie_control_http_navigation")?;
+            let deadline = Instant::now() + QUERY_TIMEOUT;
+            while !loaded.get() {
+                if failed.get() {
+                    return Err("cookie_control_http_navigation_failed");
                 }
-            } else {
-                set_cookie(&manager, options)?;
+                if Instant::now() >= deadline || !pump_browser_exit_callbacks(deadline) {
+                    return Err("cookie_control_http_load");
+                }
             }
+        } else if initial {
+            set_cookie(&manager, options)?;
         }
         let stage = if initial { "before_close" } else { "reopened" };
         let started = Instant::now();
@@ -799,7 +795,7 @@ struct CookieServer {
     worker: Option<std::thread::JoinHandle<Result<u32, &'static str>>>,
 }
 impl CookieServer {
-    fn start() -> Result<Self, &'static str> {
+    fn start(restarts: bool) -> Result<Self, &'static str> {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .map_err(|_| "cookie_control_server_bind")?;
         let port = listener
@@ -813,14 +809,14 @@ impl CookieServer {
         let stopped = stop.clone();
         let worker = std::thread::spawn(move || {
             use std::io::{Read as _, Write as _};
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = Instant::now() + Duration::from_secs(if restarts { 180 } else { 30 });
             let mut seeds = 0_u32;
             let mut requests = 0_u32;
             while !stopped.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, peer)) => {
                         requests += 1;
-                        if !peer.ip().is_loopback() || requests > 8 {
+                        if !peer.ip().is_loopback() || requests > if restarts { 24 } else { 8 } {
                             return Err("cookie_control_server_bound");
                         }
                         stream
@@ -860,7 +856,36 @@ impl CookieServer {
                             "windows-cookie-control: stage=loopback_request seed={seed} is_get={} complete_headers={} requests={requests}; content=synthetic",
                             request[..read].starts_with(b"GET "),
                             request[..read].windows(4).any(|part| part == b"\r\n\r\n"));
-                        let response = if seed {
+                        let response = if restarts && request[..read].starts_with(b"GET /verify") {
+                            let expected = match seeds {
+                                1 | 2 => "persistent-control=synthetic",
+                                3 => "persistent-control=rotated",
+                                _ => return Err("cookie_control_unexpected_restart"),
+                            };
+                            let headers = std::str::from_utf8(&request[..read])
+                                .map_err(|_| "cookie_control_http_headers")?;
+                            if !headers.starts_with(&format!("GET /verify{seeds} "))
+                                || !headers.lines().any(|line| {
+                                    line.split_once(':').is_some_and(|(key, value)| {
+                                        key.eq_ignore_ascii_case("cookie")
+                                            && value.trim() == expected
+                                    })
+                                })
+                            {
+                                return Err("cookie_control_restart_login_missing");
+                            }
+                            let _ = writeln!(std::io::stderr().lock(),
+                                "windows-cookie-control: restart={seeds} first_request_cookie=true; content=synthetic");
+                            seeds += 1;
+                            if seeds == 3 {
+                                "HTTP/1.1 200 OK\r\nSet-Cookie: persistent-control=rotated; Path=/; Max-Age=3600; HttpOnly\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            } else {
+                                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            }
+                        } else if seed {
+                            if restarts && seeds != 0 {
+                                return Err("cookie_control_seed_replayed");
+                            }
                             seeds += 1;
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: persistent-control=synthetic; Path=/; Max-Age=3600; HttpOnly\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         } else {

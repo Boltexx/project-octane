@@ -499,6 +499,40 @@ fn native_foreground_selection_waits_for_presentation_and_respects_newer_user_se
 }
 
 #[test]
+fn self_closing_sign_in_returns_to_opener_without_replaying_callback_or_stealing_focus() {
+    for switch_away in [false, true] {
+        let (mut shell, _, screen) = setup();
+        shell.handle(Command::Bootstrap);
+        let source = active_id(&screen);
+        navigate_and_commit(&mut shell, source, "service.example");
+        let child = ItemId::generate();
+        shell.handle(Command::Engine(EngineEvent::NativeTabOpened {
+            id: source,
+            child,
+            foreground: true,
+            adoption: zephium_core::ports::engine::NativeTabAdoption::new(|ok| assert!(ok)),
+        }));
+        let callback = "https://service.example/sign-in/complete";
+        commit_url(&mut shell, child, callback);
+        present_committed(&mut shell, child, callback);
+        assert_eq!(active_id(&screen), child);
+        let expected = if switch_away {
+            shell.handle(Command::Open);
+            active_id(&screen)
+        } else {
+            source
+        };
+        shell.handle(Command::Engine(EngineEvent::NativeTabCloseRequested {
+            id: child,
+        }));
+        assert_eq!(active_id(&screen), expected);
+        assert!(shell.items.get(child).is_none());
+        assert!(shell.items.get(source).is_some());
+        assert!(shell.recently_closed.is_empty());
+    }
+}
+
+#[test]
 fn native_close_request_only_closes_an_owned_child() {
     let (mut shell, _, screen) = setup();
     shell.handle(Command::Bootstrap);

@@ -251,6 +251,10 @@ impl Shell {
     }
 
     pub(super) fn close(&mut self, id: ItemId) -> NativeWork {
+        self.close_tab(id, None)
+    }
+
+    fn close_tab(&mut self, id: ItemId, native_opener: Option<ItemId>) -> NativeWork {
         if !self.item_in_focused_scope(id) || self.is_lone_new_tab(id) {
             return NativeWork::default();
         }
@@ -260,8 +264,9 @@ impl Shell {
         self.native_openers.remove(&id);
         // An Essential is kept, not closed: the page ends and the site stays.
         let kept = self.kept_slot(id);
-        let closed = kept
-            .is_none()
+        // A self-closing sign-in callback or a transient download belongs to
+        // the opener. Reopening its last URL cannot recreate that interaction.
+        let closed = (kept.is_none() && native_opener.is_none())
             .then(|| self.closed_record(id, unix_millis()))
             .flatten();
         self.cancel_page_permission_for_item(id);
@@ -306,7 +311,13 @@ impl Shell {
             self.remember_closed(closed);
         }
         if was_active {
-            fx.extend(self.take_over(profile, space, pos));
+            if let Some(source) = native_opener.filter(|source| {
+                self.item_in_scope(*source, profile, space) && self.items.tab(*source).is_some()
+            }) {
+                fx.extend(self.focus_tab(source));
+            } else {
+                fx.extend(self.take_over(profile, space, pos));
+            }
         }
         // Put back after the successor is chosen, so closing never refocuses
         // and reloads the Essential it just ended.
@@ -837,15 +848,7 @@ impl Shell {
             return;
         };
         if self.item_in_focused_scope(child) {
-            if self
-                .windows
-                .focused()
-                .is_some_and(|window| window.active == Some(child))
-            {
-                let effects = self.focus_tab(opener.source);
-                self.commit(effects);
-            }
-            self.close(child);
+            self.close_tab(child, Some(opener.source));
             return;
         }
         self.cancel_page_permission_for_item(child);

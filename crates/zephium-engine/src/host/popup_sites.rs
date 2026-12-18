@@ -12,6 +12,7 @@ use zephium_core::permissions::PageOrigin;
 use zephium_core::ports::store::MAX_POPUP_SITES;
 
 use super::EngineHost;
+use crate::navigation_epoch::NavigationEpoch;
 
 #[derive(Default)]
 pub(super) struct PopupSites(RefCell<HashSet<PageOrigin>>);
@@ -39,36 +40,46 @@ impl PopupSites {
 /// A one-shot record of trusted input from a page. It bridges WebView engines
 /// that lose native user activation during asynchronous popup handoffs.
 #[derive(Clone, Default)]
-pub(super) struct PopupUserActivation(
-    std::sync::Arc<std::sync::Mutex<Option<(PageOrigin, std::time::Instant)>>>,
-);
+pub(super) struct PopupUserActivation(std::sync::Arc<std::sync::Mutex<Option<TrustedInput>>>);
+
+struct TrustedInput {
+    origin: PageOrigin,
+    document: NavigationEpoch,
+    at: std::time::Instant,
+}
 
 impl PopupUserActivation {
     const LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
 
     #[cfg(target_os = "windows")]
-    pub(super) fn record(&self, source: &str) {
+    pub(super) fn record(&self, source: &str, document: Option<NavigationEpoch>) {
         let origin = url::Url::parse(source)
             .ok()
             .and_then(|url| PageOrigin::from_url(&url).ok());
         let Ok(mut pending) = self.0.lock() else {
             return;
         };
-        *pending = origin.map(|origin| (origin, std::time::Instant::now()));
+        *pending = origin.zip(document).map(|(origin, document)| TrustedInput {
+            origin,
+            document,
+            at: std::time::Instant::now(),
+        });
     }
 
-    fn consume_for(&self, committed: Option<&str>) -> bool {
+    fn consume_for(&self, committed: Option<&str>, document: Option<NavigationEpoch>) -> bool {
         let Ok(mut pending) = self.0.lock() else {
             return false;
         };
-        let Some((activated_origin, activated_at)) = pending.take() else {
+        let Some(input) = pending.take() else {
             return false;
         };
         let current_origin = committed
             .and_then(|url| url::Url::parse(url).ok())
             .and_then(|url| PageOrigin::from_url(&url).ok());
         current_origin.is_some_and(|origin| {
-            origin == activated_origin && activated_at.elapsed() <= Self::LIFETIME
+            Some(input.document) == document
+                && origin == input.origin
+                && input.at.elapsed() <= Self::LIFETIME
         })
     }
 }
@@ -78,25 +89,7 @@ impl PopupUserActivation {
 #[cfg(target_os = "windows")]
 pub(super) fn trusted_input_script(token: &str) -> String {
     let token = serde_json::to_string(token).unwrap_or_else(|_| String::from("\"\""));
-    r#"(() => {
-  const descriptor = Object.getOwnPropertyDescriptor(Event.prototype, 'isTrusted');
-  const add = EventTarget.prototype.addEventListener;
-  const apply = Reflect.apply;
-  const webview = globalThis.chrome && globalThis.chrome.webview;
-  const postMessage = webview && webview.postMessage;
-  if (!descriptor || typeof descriptor.get !== 'function' ||
-      typeof add !== 'function' || !webview || typeof postMessage !== 'function') return;
-  const isTrusted = descriptor.get;
-  const token = __TOKEN__;
-  const report = event => {
-    try {
-      if (apply(isTrusted, event, [])) apply(postMessage, webview, [token]);
-    } catch (_) {}
-  };
-  apply(add, window, ['pointerdown', report, true]);
-  apply(add, window, ['keydown', report, true]);
-})();"#
-        .replace("__TOKEN__", &token)
+    include_str!("popup_input.js").replace("__TOKEN__", &token)
 }
 /// One view's share of its profile's list. On macOS it also reads whether
 /// WebKit's automatic-window gate is open on the view, from WebKit itself:
@@ -133,8 +126,13 @@ impl ViewPopupPolicy {
     }
 
     /// Whether a new-tab request may open as though it came from a click.
-    pub(super) fn admits(&self, user_initiated: bool, committed: Option<&str>) -> bool {
-        let recent_trusted_input = self.activation.consume_for(committed);
+    pub(super) fn admits(
+        &self,
+        user_initiated: bool,
+        committed: Option<&str>,
+        document: Option<NavigationEpoch>,
+    ) -> bool {
+        let recent_trusted_input = self.activation.consume_for(committed, document);
         admits(
             user_initiated,
             committed.is_some_and(|url| self.sites.allows(url)),
@@ -237,20 +235,46 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
+    fn delayed_popup_input_is_one_shot_and_bound_to_the_committed_document() {
+        let tracker = crate::navigation_epoch::NavigationEpochTracker::new();
+        let url = "https://login.example/start";
+        let document = Some(tracker.begin(url).unwrap());
+        let activation = PopupUserActivation::default();
+        let policy = ViewPopupPolicy::new(sites(&[]), activation.clone());
+        activation.record(url, document);
+        assert!(policy.admits(false, Some(url), document));
+        assert!(!policy.admits(false, Some(url), document));
+
+        activation.record(url, document);
+        assert!(!policy.admits(false, Some("https://other.example/"), document));
+        activation.record(url, document);
+        let next = Some(tracker.begin(url).unwrap());
+        assert_ne!(document, next);
+        assert!(!policy.admits(false, Some(url), next));
+        activation.record(url, next);
+        activation.0.lock().unwrap().as_mut().unwrap().at -= PopupUserActivation::LIFETIME;
+        assert!(!policy.admits(false, Some(url), next));
+        activation.record(url, next);
+        assert!(policy.admits(true, Some(url), next));
+        assert!(!policy.admits(false, Some(url), next));
+    }
+
+    #[test]
     fn an_allowed_site_needs_no_click() {
         let policy = ViewPopupPolicy::new(
             sites(&["https://mail.example"]),
             PopupUserActivation::default(),
         );
         assert_eq!(
-            policy.admits(true, Some("https://news.example/story")),
+            policy.admits(true, Some("https://news.example/story"), None),
             cfg!(not(target_os = "macos"))
         );
-        assert!(!policy.admits(false, Some("https://news.example/story")));
-        assert!(policy.admits(false, Some("https://mail.example/inbox?id=4")));
-        assert!(!policy.admits(false, Some("http://mail.example/")));
-        assert!(!policy.admits(false, Some("https://sub.mail.example/")));
-        assert!(!policy.admits(false, None));
+        assert!(!policy.admits(false, Some("https://news.example/story"), None));
+        assert!(policy.admits(false, Some("https://mail.example/inbox?id=4"), None));
+        assert!(!policy.admits(false, Some("http://mail.example/"), None));
+        assert!(!policy.admits(false, Some("https://sub.mail.example/"), None));
+        assert!(!policy.admits(false, None, None));
     }
 
     #[test]
