@@ -175,6 +175,28 @@ fn package(root: &Path, index: u128) -> WebExtensionLoad {
 }
 
 #[test]
+#[ignore = "creates owned hidden Windows popup windows"]
+fn native_extension_popup_viewport_matches_the_client_area() {
+    use windows::Win32::Foundation::RECT;
+    use zephium_webext::windows::{popup_initial_size, SURFSHARK_ID};
+
+    let owner = Host::new();
+    for id in [SURFSHARK_ID, "nngceckbapebfimnlniiiahkandclblb"] {
+        let (window, viewport) = popup::PopupWindow::new(
+            owner.0,
+            Rect::new(0.0, 0.0, 30.0, 30.0),
+            popup_initial_size(id),
+        )
+        .unwrap();
+        let mut client = RECT::default();
+        // SAFETY: this test owns the live popup on the calling thread.
+        unsafe { GetClientRect(window.0, &mut client).unwrap() };
+        assert_eq!(viewport.width, client.right - client.left);
+        assert_eq!(viewport.height, client.bottom - client.top);
+    }
+}
+
+#[test]
 #[ignore = "requires an interactive Windows desktop and installed WebView2; disposable native runtime qualification"]
 fn native_windows_runtime_recovery() {
     unsafe {
@@ -690,11 +712,18 @@ fn native_windows_runtime_recovery() {
         let id = id.clone();
         host(move |h| {
             let runtime = h.windows_extensions.installs[&key].runtime;
-            let window =
-                popup::PopupWindow::new(HWND(parent as *mut _), Rect::new(0.0, 0.0, 30.0, 30.0))
-                    .unwrap();
+            let (window, viewport) = popup::PopupWindow::new(
+                HWND(parent as *mut _),
+                Rect::new(0.0, 0.0, 30.0, 30.0),
+                zephium_webext::windows::popup_initial_size(&id),
+            )
+            .unwrap();
             let view = WebViewBuilder::new()
                 .with_environment(h.environments[&profile].clone())
+                .with_bounds(wry::Rect {
+                    position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                    size: viewport.into(),
+                })
                 .with_url("about:blank")
                 .build_as_child(&window)
                 .unwrap();

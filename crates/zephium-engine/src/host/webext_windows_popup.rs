@@ -23,7 +23,11 @@ pub(super) const BACKGROUND: (u8, u8, u8, u8) = (26, 26, 29, 255);
 pub(super) struct PopupWindow(pub(super) HWND, HWND, RECT, Cell<bool>);
 
 impl PopupWindow {
-    pub(super) fn new(parent: HWND, anchor: Rect) -> Result<Self, String> {
+    pub(super) fn new(
+        parent: HWND,
+        anchor: Rect,
+        initial: (u32, u32),
+    ) -> Result<(Self, wry::dpi::PhysicalSize<i32>), String> {
         // SAFETY: the browser owns parent on this thread; callbacks are static.
         unsafe {
             let module = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -58,7 +62,7 @@ impl PopupWindow {
                 WS_POPUP | WS_THICKFRAME,
                 top.x,
                 top.y,
-                402,
+                initial.0 as i32 + 2,
                 27,
                 Some(parent),
                 None,
@@ -95,8 +99,8 @@ impl PopupWindow {
             if SetTimer(Some(hwnd), 1, 15000, None) == 0 {
                 return Err("Cannot bound popup startup.".into());
             }
-            result.resize(400.0, 600.0)?;
-            Ok(result)
+            let (width, height) = result.resize(f64::from(initial.0), f64::from(initial.1))?;
+            Ok((result, wry::dpi::PhysicalSize::new(width, height)))
         }
     }
 
@@ -400,6 +404,25 @@ mod tests {
             assert_eq!((right.left, right.top), (px(730), px(424)));
         }
     }
+    #[test]
+    fn surfshark_viewport_fits_the_toolbar_edge_at_fractional_dpi() {
+        use zephium_webext::windows::{popup_initial_size, SURFSHARK_ID};
+
+        let (width, height) = popup_initial_size(SURFSHARK_ID);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let px = |value: u32| (f64::from(value) * scale).ceil() as i32;
+            let anchor = rect(px(1140), px(12), px(24), px(24));
+            let work = rect(0, 0, px(1200), px(800));
+            for h in [height, 568] {
+                let frame = placement(anchor, work, px(width) + 2, px(h) + 2, px(6));
+                assert_eq!(frame.right, anchor.right);
+                assert_eq!(frame.right - frame.left - 2, px(800));
+                assert_eq!(frame.bottom - frame.top - 2, px(h));
+                assert!(frame.top >= anchor.bottom && frame.bottom <= work.bottom);
+            }
+        }
+    }
+
     #[test]
     fn clamps_to_negative_coordinate_monitor_and_short_work_area() {
         let result = placement(

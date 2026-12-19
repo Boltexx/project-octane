@@ -82,7 +82,7 @@ fn icon_data_url(dir: &Path, manifest: &Manifest) -> Option<String> {
 // listing tab. Download verification and permission review are unchanged.
 fn catalog_extension(request: &str) -> Option<ExtensionId> {
     ExtensionId::parse(match request {
-        "catalog:surfshark" => "ailoabdmgclmfmhdagmlohpjlbpffblp",
+        "catalog:surfshark" => zephium_webext::windows::SURFSHARK_ID,
         "catalog:bitwarden" => "nngceckbapebfimnlniiiahkandclblb",
         _ => return None,
     })

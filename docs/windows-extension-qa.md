@@ -67,6 +67,8 @@ Run the following from the repository root with a fresh directory for each run.
 cargo build --locked -p zephium-webext-windows --features lab --bin webext-lab-windows
 target\debug\webext-lab-windows.exe --profile-proxy "$PWD\target\proxy-profiles-$([guid]::NewGuid())"
 node --test crates/zephium-webext/src/windows/*.test.mjs crates/zephium-webext/tests/windows-popup.native.mjs
+node --test crates/zephium-webext/tests/windows-popup-size.native.mjs
+cargo test --locked -p zephium-engine --lib native_extension_popup_viewport_matches_the_client_area -- --ignored
 cargo test --locked -p zephium-desktop --lib webext
 cargo test --locked -p zephium-app -p zephium-engine -p zephium-core --lib -- proxy network:: shell::tests::profiles
 pnpm -C frame test:component WebExtensionManager ExtensionRow WebExtensionReview ProxyRows WindowsProfileProxy
@@ -79,6 +81,16 @@ CONNECT requests verify proxy selection before and after the restart. The
 listeners reject the tunnel locally without establishing TLS. The popup test
 uses a synthetic form and checks that only the chosen tab in profile A changes.
 Run the provider checks below separately.
+
+The popup size test always checks a narrow local fixture on Windows. To also
+exercise the actual extension layouts, set `OCTANE_SURFSHARK_FIXTURE` and
+`OCTANE_BITWARDEN_FIXTURE` to separate disposable copies of the unpacked
+extension packages directly under `target`. Preserve the Store IDs. Do not copy
+profile data or point the lab at a live install. Run the test with no account.
+On Surfshark 5.6.0 the first reported width should be 800 CSS pixels, with
+controls visible beyond the old 400-pixel boundary. Bitwarden should retain
+its original width. With a connected test account also check the locations
+list, search, connection panel and settings at 100%, 125% and 150% scaling.
 
 ### Surfshark and Bitwarden in two profiles
 

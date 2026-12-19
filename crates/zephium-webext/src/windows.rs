@@ -11,6 +11,18 @@ const WORKER_COMPAT: &str = include_str!("windows/worker-compat.js");
 const HOST_SCRIPT: &str = include_str!("windows/action-host.js");
 pub const POPUP_TARGET_SCRIPT: &str = include_str!("windows/popup-target.js");
 pub const POPUP_SIZE_SCRIPT: &str = include_str!("windows/popup-size.js");
+pub const SURFSHARK_ID: &str = "ailoabdmgclmfmhdagmlohpjlbpffblp";
+
+/// Logical size of the hidden viewport before the extension's first layout.
+/// Surfshark 5.6 sizes its 800 x 568 panel down to the viewport on
+/// DOMContentLoaded. A later content measurement cannot recover that width.
+/// Keep the usual height and let the page report its actual size after load.
+pub fn popup_initial_size(extension_id: &str) -> (u32, u32) {
+    match extension_id {
+        SURFSHARK_ID => (800, 600),
+        _ => (400, 600),
+    }
+}
 
 pub fn prepare(dir: &Path, sites: Option<&[String]>) -> Result<(), String> {
     let manifest = crate::manifest::Manifest::load(dir).map_err(|e| e.to_string())?;
@@ -231,6 +243,20 @@ fn contains_host(outer: &str, inner: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_surfshark_starts_with_a_wide_popup() {
+        assert_eq!(
+            popup_initial_size("ailoabdmgclmfmhdagmlohpjlbpffblp"),
+            (800, 600)
+        );
+        assert_eq!(
+            popup_initial_size("nngceckbapebfimnlniiiahkandclblb"),
+            (400, 600)
+        );
+        assert_eq!(popup_initial_size("other"), (400, 600));
+    }
+
     #[test]
     fn narrowing_cannot_widen_original_scheme_host_or_path() {
         let mut manifest = json!({"host_permissions":["https://api.example.com/private/*"],

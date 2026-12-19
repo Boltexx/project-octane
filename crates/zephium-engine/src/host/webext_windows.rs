@@ -1283,7 +1283,8 @@ impl super::EngineHost {
             .native_resources
             .try_acquire(NativeResourceClass::Extension)
             .map_err(|_| ExtensionActionRejection::PopupCapacityExceeded)?;
-        let window = popup::PopupWindow::new(owner, request.anchor().rect())
+        let initial = zephium_webext::windows::popup_initial_size(&extension_id);
+        let (window, viewport) = popup::PopupWindow::new(owner, request.anchor().rect(), initial)
             .map_err(|_| ExtensionActionRejection::PopupUnavailable)?;
         let environment = self
             .environments
@@ -1374,10 +1375,10 @@ impl super::EngineHost {
                     || valid_extension_url(&runtime, &navigation_base, &target).is_some()
             })
             .with_bounds(wry::Rect {
-                position: wry::dpi::LogicalPosition::new(0, 0).into(),
-                // A hidden conventional viewport lets percentage-height/iframe
-                // layouts initialize before the content measurement shrinks it.
-                size: wry::dpi::LogicalSize::new(400, 600).into(),
+                position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+                // Use the actual client area before the first navigation. The
+                // native owner already applied the monitor's DPI and work area.
+                size: viewport.into(),
             })
             .build_as_child(&window);
         let view = match built {

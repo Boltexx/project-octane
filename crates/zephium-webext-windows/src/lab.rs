@@ -195,6 +195,7 @@ fn profile(view: &WebView) -> Result<ICoreWebView2Profile7> {
 #[derive(Default)]
 struct ViewOptions<'a> {
     visible: bool,
+    popup_viewport: Option<(u32, u32)>,
     initialization: Option<&'a str>,
     adopt_new_windows: bool,
     allow_native_windows: bool,
@@ -210,10 +211,12 @@ fn make_view(
 ) -> Result<WebView> {
     let ViewOptions {
         visible,
+        popup_viewport,
         initialization,
         adopt_new_windows,
         allow_native_windows,
     } = options;
+    let (width, height) = popup_viewport.unwrap_or((950, 700));
     let mut context = wry::WebContext::new(Some(root.to_path_buf()));
     let expected_root = root.canonicalize()?;
     let expected_name = name.to_owned();
@@ -272,7 +275,7 @@ fn make_view(
         .with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI")
         .with_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(0, 0).into(),
-            size: wry::dpi::LogicalSize::new(950, 700).into(),
+            size: wry::dpi::LogicalSize::new(width, height).into(),
         });
     // An empty name requests the SDK default in a dedicated data folder,
     // matching Octane's ordinary Windows profile construction.
@@ -284,6 +287,9 @@ fn make_view(
     }
     if let Some(script) = initialization {
         builder = builder.with_initialization_script(script);
+    }
+    if popup_viewport.is_some() {
+        builder = builder.with_initialization_script(zephium_webext::windows::POPUP_SIZE_SCRIPT);
     }
     if let Some(environment) = environment {
         builder = builder.with_environment(environment.clone());
@@ -573,6 +579,7 @@ pub fn run() -> Result<()> {
         enabled,
         ViewOptions {
             visible,
+            popup_viewport: None,
             adopt_new_windows,
             allow_native_windows,
             initialization: steps
@@ -656,6 +663,24 @@ pub fn run() -> Result<()> {
                 }
                 let p = step["profile"].as_str().unwrap_or("LabHuman");
                 let window = step["window"] == true;
+                let popup_viewport = if step["popup_viewport"] == true {
+                    if last_id.is_empty() {
+                        return Err("load the extension before creating its popup".into());
+                    }
+                    let (width, height) = zephium_webext::windows::popup_initial_size(&last_id);
+                    // Reproduce a previous host width without changing the extension.
+                    let width = match step.get("logical_width") {
+                        Some(value) => value
+                            .as_u64()
+                            .filter(|n| (25..=800).contains(n))
+                            .ok_or("invalid logical popup width")?
+                            as u32,
+                        None => width,
+                    };
+                    Some((width, height))
+                } else {
+                    None
+                };
                 if window {
                     popup_hosts.push(Host::new()?);
                 }
@@ -684,7 +709,8 @@ pub fn run() -> Result<()> {
                         Some(&environment),
                         enabled,
                         ViewOptions {
-                            visible: window,
+                            visible: window || popup_viewport.is_some(),
+                            popup_viewport,
                             initialization: initialization.as_deref(),
                             adopt_new_windows,
                             allow_native_windows,

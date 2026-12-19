@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 – Surfshark popup on Windows
+
+- Open Surfshark with enough room for its 800-pixel layout before it measures the window. Keep the 400-pixel starting width for Bitwarden and other extensions. The popup still follows content size and screen limits.
+
 ## 1.2.0 – Windows extensions and profile routing
 
 - Added direct Store review for Bitwarden alongside Surfshark. Windows can publish downloaded extension packages on filesystems that deny hard links.
