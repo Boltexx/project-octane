@@ -12,6 +12,81 @@ fn window_profile(shell: &Shell) -> ProfileId {
     shell.windows.focused().unwrap().profile
 }
 
+#[test]
+#[cfg(target_os = "windows")]
+fn proxy_overrides_are_isolated_and_stale_or_private_edits_cannot_replace_them() {
+    use zephium_core::proxy::{from_settings, PROFILE_PROXIES};
+    let (mut shell, engine, _, store) = browsed();
+    let a = window_profile(&shell);
+    let b = create(&mut shell, "Second");
+    let edit = |value: &str| Command::SetAppSetting {
+        key: PROFILE_PROXIES.into(),
+        value: value.to_owned(),
+    };
+    let first = format!(r#"{{"{a}":"http cz.example:8080"}}"#);
+    let both = format!(r#"{{"{a}":"http cz.example:8080","{b}":"socks5 us.example:1080"}}"#);
+    assert_eq!(
+        shell.handle_operation(edit(&first)).outcome,
+        OperationOutcome::Deferred
+    );
+    assert_eq!(
+        shell.handle_operation(edit(&both)).outcome,
+        OperationOutcome::Rejected
+    );
+    shell.handle_operation(Command::SwitchProfile(b));
+    assert_eq!(
+        shell.handle_operation(edit("{}")).outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(
+        shell.handle_operation(edit(&both)).outcome,
+        OperationOutcome::Deferred
+    );
+    let routes = engine.profile_proxies.lock().unwrap().clone();
+    assert_eq!(
+        routes.resolve(a, None),
+        from_settings("http", "cz.example:8080")
+    );
+    assert_eq!(
+        routes.resolve(b, None),
+        from_settings("socks5", "us.example:1080")
+    );
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert!(shell.private_shown());
+    assert_eq!(
+        shell.handle_operation(edit(&first)).outcome,
+        OperationOutcome::Rejected
+    );
+    assert_eq!(
+        store.app_setting(PROFILE_PROXIES).as_deref(),
+        Some(both.as_str())
+    );
+    let (mut restarted, after, _) = setup_with(store.clone());
+    restarted.handle(Command::Bootstrap);
+    assert_eq!(*after.profile_proxies.lock().unwrap(), routes);
+    restarted.apply_profile_tombstone(b);
+    assert_eq!(
+        store.app_setting(PROFILE_PROXIES).as_deref(),
+        Some(first.as_str())
+    );
+    assert_eq!(after.profile_proxies.lock().unwrap().resolve(b, None), None);
+}
+
+#[test]
+#[cfg(target_os = "windows")]
+fn damaged_profile_proxy_preferences_do_not_start_pages_on_the_wrong_route() {
+    let store = Arc::new(FakeStore::default());
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert(zephium_core::proxy::PROFILE_PROXIES.into(), "broken".into());
+    let (mut shell, engine, _) = setup_with(store);
+    shell.handle(Command::Bootstrap);
+    assert!(!shell.bootstrapped);
+    assert!(engine.proxies().is_empty());
+}
+
 fn symbol(color: u8, symbol: u8) -> ProfileAvatar {
     ProfileAvatar {
         style: ProfileAvatarStyle::Symbol,

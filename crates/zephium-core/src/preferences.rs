@@ -38,6 +38,7 @@ pub const KEYS: &[&str] = &[
     "tabs.home",
     "network.proxy",
     "network.proxy-address",
+    crate::proxy::PROFILE_PROXIES,
     "time.track",
     "time.retention",
     "focus.minutes",
@@ -250,6 +251,9 @@ pub fn value_allowed(key: &str, value: &str) -> bool {
         // The system's proxy, or one proxy of a kind at one address.
         "network.proxy" => matches!(value, "system" | "http" | "socks5"),
         "network.proxy-address" => value.is_empty() || crate::proxy::parse_address(value).is_some(),
+        crate::proxy::PROFILE_PROXIES => {
+            cfg!(target_os = "windows") && crate::proxy::ProfileProxies::parse(value).is_some()
+        }
         "tabs.home" => value.is_empty() || home_page(value).is_some(),
         // Native writes `pending` on a fresh install; chrome only ever
         // finishes it, or asks for it again to replay.

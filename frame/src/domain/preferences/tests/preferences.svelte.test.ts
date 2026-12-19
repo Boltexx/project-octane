@@ -28,6 +28,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 describe("preference observation lifecycle", () => {
+  it("keeps all profile routes when resetting browser preferences", async () => {
+    const routes = '{"01J00000000000000000000001":"system"}';
+    native.get.mockImplementation(async (key: string) =>
+      key === "network.profile-proxies" ? routes : null,
+    );
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    expect(await preferences.resetAll()).toBe(true);
+    expect(preferences.value("network.profile-proxies")).toBe(routes);
+    expect(native.set).not.toHaveBeenCalled();
+    preferences.dispose();
+  });
   it.each([null, "continue", "pages", "new-tab"])(
     "defaults startup to a new tab while preserving the stored choice %s",
     async (choice) => {

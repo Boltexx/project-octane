@@ -108,7 +108,10 @@
       if (cancelled || !browserPage.navigationFailed()) return;
       const review = webext.review();
       if (review !== null) webext.cancel(review.review_id);
-      else if (webext.accessRequest() !== null) await webext.answerAccess(false);
+      else {
+        const request = webext.accessRequest();
+        if (request) await webext.answerAccess(false, request);
+      }
     })();
     return () => {
       cancelled = true;

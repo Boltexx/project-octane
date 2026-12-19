@@ -78,28 +78,34 @@ fn icon_data_url(dir: &Path, manifest: &Manifest) -> Option<String> {
     ))
 }
 
+// The frame can request only these two exact Store identities without a
+// listing tab. Download verification and permission review are unchanged.
+fn catalog_extension(request: &str) -> Option<ExtensionId> {
+    ExtensionId::parse(match request {
+        "catalog:surfshark" => "ailoabdmgclmfmhdagmlohpjlbpffblp",
+        "catalog:bitwarden" => "nngceckbapebfimnlniiiahkandclblb",
+        _ => return None,
+    })
+}
+
 pub(in crate::webext) async fn prepare(
     shell: &Handle,
     extensions: &WebExtensions,
     tab_id: &str,
 ) -> Result<WebExtensionReview, String> {
-    // The trusted extension manager may install this one catalog entry without
-    // relying on the Store page's changing button markup. Other requests still
-    // need a live tab showing their own Store listing.
-    let (profile, id) = if cfg!(target_os = "windows") && tab_id == "catalog:surfshark" {
-        let profile = target(shell, None).await?.profile;
-        let id = ExtensionId::parse("ailoabdmgclmfmhdagmlohpjlbpffblp")
-            .expect("Surfshark's catalog ID is valid");
-        (profile, id)
-    } else {
-        let tab = ItemId::parse(tab_id).ok_or("Invalid tab.")?;
-        let target = target(shell, Some(tab)).await?;
-        let listing = target
-            .listing_url
-            .ok_or("Open an extension's Chrome Web Store page first.")?;
-        let id = store::listing_id(&listing).ok_or("This isn't an extension page.")?;
-        (target.profile, id)
-    };
+    let (profile, id) =
+        if let Some(id) = catalog_extension(tab_id).filter(|_| cfg!(target_os = "windows")) {
+            let profile = target(shell, None).await?.profile;
+            (profile, id)
+        } else {
+            let tab = ItemId::parse(tab_id).ok_or("Invalid tab.")?;
+            let target = target(shell, Some(tab)).await?;
+            let listing = target
+                .listing_url
+                .ok_or("Open an extension's Chrome Web Store page first.")?;
+            let id = store::listing_id(&listing).ok_or("This isn't an extension page.")?;
+            (target.profile, id)
+        };
     let bytes = download(&id).await?;
     review(shell, extensions, profile, Source::Store(id, bytes)).await
 }
@@ -144,11 +150,13 @@ pub(in crate::webext) async fn choose_file(
 pub(in crate::webext) async fn review_update(
     shell: &Handle,
     extensions: &WebExtensions,
-    id: &str,
+    installation: super::WebExtensionInstallation,
 ) -> Result<WebExtensionReview, String> {
     let profile = target(shell, None).await?.profile;
-    let id = ExtensionId::parse(id).ok_or("That extension isn't installed.")?;
+    installation.position(profile, &extensions.registry(profile))?;
+    let id = ExtensionId::parse(&installation.id).ok_or("That extension isn't installed.")?;
     let bytes = download(&id).await?;
+    installation.position(profile, &extensions.registry(profile))?;
     review(shell, extensions, profile, Source::Store(id, bytes)).await
 }
 
@@ -319,6 +327,7 @@ pub(super) fn stage(
         )?;
         Ok(Staged {
             review: WebExtensionReview {
+                profile_id: profile.to_string(),
                 review_id: review_id.clone(),
                 id: id.to_string(),
                 name,
@@ -515,37 +524,27 @@ pub(super) fn keep_original(
                 "zip"
             };
             let target = packages.join(format!("{source}.{kind}"));
-            if target.exists() {
-                let existing = read_package(&target)?;
-                if existing == *bytes {
-                    return Ok(());
+            if !target.exists() {
+                use std::io::Write as _;
+                let mut file =
+                    tempfile::NamedTempFile::new_in(packages).map_err(|error| error.to_string())?;
+                file.write_all(bytes)
+                    .and_then(|()| file.as_file().sync_all())
+                    .map_err(|error| error.to_string())?;
+                // Publish in the same directory without replacing another
+                // profile's original. On Windows this uses MoveFileExW and
+                // works even when the filesystem forbids hard links.
+                match file.persist_noclobber(&target) {
+                    Ok(_) => return Ok(()),
+                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.error.to_string()),
                 }
+            }
+            // The same check applies when another publisher won the race.
+            if read_package(&target)? != *bytes {
                 return Err("A different package already occupies the source identity.".into());
             }
-            let temporary = packages.join(format!(".{}.tmp", ExtensionInstallId::generate()));
-            let result = (|| -> std::io::Result<()> {
-                use std::io::Write as _;
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temporary)?;
-                file.write_all(bytes)?;
-                file.sync_all()?;
-                // A hard link publishes a complete original without replacing
-                // anything another profile may already reference.
-                match std::fs::hard_link(&temporary, &target) {
-                    Ok(()) => Ok(()),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::AlreadyExists
-                            && std::fs::read(&target)? == *bytes =>
-                    {
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            })();
-            let _ = std::fs::remove_file(temporary);
-            result.map_err(|e| e.to_string())
+            Ok(())
         }
         Original::Folder(path) => {
             let target = packages.join(format!("{source}.src"));
@@ -585,6 +584,21 @@ pub(super) fn publish(packages: &Path, pending: &Pending) -> Result<(), String> 
 mod tests {
     use super::*;
     use base64::Engine as _;
+
+    #[test]
+    fn catalog_shortcuts_only_resolve_the_two_reviewed_store_ids() {
+        for (request, id) in [
+            ("catalog:surfshark", "ailoabdmgclmfmhdagmlohpjlbpffblp"),
+            ("catalog:bitwarden", "nngceckbapebfimnlniiiahkandclblb"),
+        ] {
+            assert_eq!(
+                catalog_extension(request).unwrap(),
+                ExtensionId::parse(id).unwrap()
+            );
+            assert!(catalog_extension(&format!("catalog:{id}")).is_none());
+            assert!(catalog_extension(&format!("{request}/other")).is_none());
+        }
+    }
 
     #[test]
     fn confirmation_for_another_id_preserves_the_managed_pending_review() {
@@ -1271,5 +1285,33 @@ mod tests {
         assert!(!review_is_current(&update.pending, &current));
         current.extensions.clear();
         assert!(!review_is_current(&update.pending, &current));
+    }
+
+    #[test]
+    fn concurrent_profiles_share_only_identical_package_originals() {
+        for (original, kind) in [
+            (Original::Crx(b"reviewed".to_vec()), "crx"),
+            (Original::Zip(b"reviewed".to_vec()), "zip"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let packages = root.path();
+            let source = original_identity(&original).unwrap();
+            let target = packages.join(format!("{source}.{kind}"));
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        start.wait();
+                        keep_original(packages, &source, &original).unwrap();
+                        assert_eq!(std::fs::read(&target).unwrap(), b"reviewed");
+                    });
+                }
+            });
+            assert_eq!(std::fs::read_dir(packages).unwrap().count(), 1);
+            std::fs::write(&target, b"different").unwrap();
+            assert!(keep_original(packages, &source, &original).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"different");
+            assert_eq!(std::fs::read_dir(packages).unwrap().count(), 1);
+        }
     }
 }

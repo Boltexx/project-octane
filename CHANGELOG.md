@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 – Windows extensions and profile routing
+
+- Added direct Store review for Bitwarden alongside Surfshark. Windows can publish downloaded extension packages on filesystems that deny hard links.
+- Bound extension actions, permission reviews and pinning to the selected profile and installation. Late requests cannot change another profile's copy of the same extension.
+- Fixed popup tab and window lookups so fill actions target the page that opened the extension.
+- Added per-profile HTTP, SOCKS5 and system proxy choices. Existing profiles inherit the browser default until you choose an override. Restart Octane after changing manual settings.
+- Added isolated WebView2 checks for concurrent proxy routes, persistence across restart, independent disconnect and targeted form filling. Provider accounts and remote exit regions require separate verification.
+
 ## 1.1.0 – Windows stability
 
 - Fixed detection of trusted clicks and key presses for delayed sign-in popups on Chromium. Each gesture can authorize one delayed popup from the same document within five seconds.

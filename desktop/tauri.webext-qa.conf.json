@@ -2,6 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Octane Browser Extensions QA",
   "identifier": "app.edenium.webext-qa",
+  "mainBinaryName": "OctaneBrowserExtensionsQA",
+  "build": { "devUrl": null },
   "app": {
     "windows": [
       {

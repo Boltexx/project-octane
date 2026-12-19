@@ -112,8 +112,17 @@ struct Entry {
     pinned: bool,
 }
 
+/// The exact row the user acted on. Store IDs alone are shared across profiles.
+#[derive(Clone, Debug, Deserialize, specta::Type)]
+pub(crate) struct WebExtensionInstallation {
+    profile_id: String,
+    install_id: String,
+    id: String,
+}
+
 #[derive(Clone, Debug, Serialize, specta::Type)]
 pub(crate) struct WebExtensionReview {
+    profile_id: String,
     /// Identifies the package/profile shown by this particular review.
     review_id: String,
     id: String,
@@ -496,17 +505,19 @@ pub(crate) async fn web_extension_set_enabled(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     extensions: State<'_, WebExtensions>,
-    id: String,
+    installation: WebExtensionInstallation,
     enabled: bool,
 ) -> Result<(), String> {
-    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_enabled") {
+    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_enabled")
+        || shutdown_started(caller.app_handle())
+    {
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_enabled(&shell, &extensions, &id, enabled).await;
+    return imp::set_enabled(&shell, &extensions, installation, enabled).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, extensions, id, enabled);
+        let _ = (shell, extensions, installation, enabled);
         Err(UNAVAILABLE.into())
     }
 }
@@ -518,17 +529,19 @@ pub(crate) async fn web_extension_set_pinned(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     extensions: State<'_, WebExtensions>,
-    id: String,
+    installation: WebExtensionInstallation,
     pinned: bool,
 ) -> Result<(), String> {
-    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_pinned") {
+    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_pinned")
+        || shutdown_started(caller.app_handle())
+    {
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_pinned(&shell, &extensions, &id, pinned).await;
+    return imp::set_pinned(&shell, &extensions, installation, pinned).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, extensions, id, pinned);
+        let _ = (shell, extensions, installation, pinned);
         Err(UNAVAILABLE.into())
     }
 }
@@ -623,16 +636,18 @@ pub(crate) async fn web_extension_uninstall(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     extensions: State<'_, WebExtensions>,
-    id: String,
+    installation: WebExtensionInstallation,
 ) -> Result<(), String> {
-    if !authorize(&caller, CallerPolicy::Main, "web_extension_uninstall") {
+    if !authorize(&caller, CallerPolicy::Main, "web_extension_uninstall")
+        || shutdown_started(caller.app_handle())
+    {
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::uninstall(&shell, &extensions, &id).await;
+    return imp::uninstall(&shell, &extensions, installation).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, extensions, id);
+        let _ = (shell, extensions, installation);
         Err(UNAVAILABLE.into())
     }
 }
@@ -645,18 +660,20 @@ pub(crate) async fn web_extension_set_access(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     extensions: State<'_, WebExtensions>,
-    id: String,
+    installation: WebExtensionInstallation,
     mode: String,
     sites: Vec<String>,
 ) -> Result<(), String> {
-    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_access") {
+    if !authorize(&caller, CallerPolicy::Main, "web_extension_set_access")
+        || shutdown_started(caller.app_handle())
+    {
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::set_access(&shell, &extensions, &id, &mode, sites).await;
+    return imp::set_access(&shell, &extensions, installation, &mode, sites).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, extensions, id, mode, sites);
+        let _ = (shell, extensions, installation, mode, sites);
         Err(UNAVAILABLE.into())
     }
 }
@@ -666,16 +683,19 @@ pub(crate) async fn web_extension_set_access(
 pub(crate) async fn web_extension_open_options(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
-    id: String,
+    extensions: State<'_, WebExtensions>,
+    installation: WebExtensionInstallation,
 ) -> Result<(), String> {
-    if !authorize(&caller, CallerPolicy::Main, "web_extension_open_options") {
+    if !authorize(&caller, CallerPolicy::Main, "web_extension_open_options")
+        || shutdown_started(caller.app_handle())
+    {
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::open_options(&shell, &id).await;
+    return imp::open_options(&shell, &extensions, installation).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, id);
+        let _ = (shell, extensions, installation);
         Err(UNAVAILABLE.into())
     }
 }
@@ -736,7 +756,7 @@ pub(crate) async fn web_extension_review_update(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
     extensions: State<'_, WebExtensions>,
-    id: String,
+    installation: WebExtensionInstallation,
 ) -> Result<WebExtensionReview, String> {
     if !authorize(&caller, CallerPolicy::Main, "web_extension_review_update")
         || shutdown_started(caller.app_handle())
@@ -744,10 +764,10 @@ pub(crate) async fn web_extension_review_update(
         return Err(UNAVAILABLE.into());
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    return imp::review_update(&shell, &extensions, &id).await;
+    return imp::review_update(&shell, &extensions, installation).await;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (shell, extensions, id);
+        let _ = (shell, extensions, installation);
         Err(UNAVAILABLE.into())
     }
 }

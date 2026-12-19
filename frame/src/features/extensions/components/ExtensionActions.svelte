@@ -109,7 +109,7 @@
           aria-label={pinned ? m.webext_unpin() : m.webext_pin()}
           title={full ? m.webext_pin_full() : pinned ? m.webext_unpin() : m.webext_pin()}
           disabled={full}
-          onclick={() => void webext.setPinned(installed.id, !pinned)}
+          onclick={() => void webext.setPinned(installed, !pinned)}
         >
           <Icon icon={pinned ? PinOffIcon : PinIcon} size={14} />
         </button>

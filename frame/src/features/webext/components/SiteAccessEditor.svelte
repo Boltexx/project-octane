@@ -25,7 +25,7 @@
 
   async function done() {
     if (draft.trim()) add();
-    await webext.setAccess(extension.id, "sites", sites);
+    await webext.setAccess(extension, "sites", sites);
     onclose();
   }
 </script>

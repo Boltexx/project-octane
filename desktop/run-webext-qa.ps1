@@ -5,8 +5,8 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $qaDir = Join-Path $repo 'target\webext-qa'
 $qaExe = Join-Path $qaDir 'Octane Browser Extensions QA.exe'
 $buildProfile = if ($Release) { 'release' } else { 'debug' }
-$developmentExe = Join-Path $repo "target\$buildProfile\zephium-desktop.exe"
-$sourceExecutables = @('debug', 'release') | ForEach-Object { Join-Path $repo "target\$_\zephium-desktop.exe" }
+$developmentExe = Join-Path $repo "target\$buildProfile\OctaneBrowserExtensionsQA.exe"
+$sourceExecutables = @('debug', 'release') | ForEach-Object { Join-Path $repo "target\$_\OctaneBrowserExtensionsQA.exe" }
 $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
     -not $_.HasExited -and ($_.Path -eq $qaExe -or $_.Path -in $sourceExecutables)
 })
@@ -45,5 +45,5 @@ if ($process.HasExited) {
     throw "QA exited during startup (code $($process.ExitCode))."
 }
 Write-Output "Started Octane Browser Extensions QA (PID $($process.Id))."
-if ($Session) { Write-Output "Data: %APPDATA%\app.zephium.webext-qa\qa-sessions\session-$Session" }
-else { Write-Output 'Data: %APPDATA%\app.zephium.webext-qa' }
+if ($Session) { Write-Output "Data: %APPDATA%\app.edenium.webext-qa\qa-sessions\session-$Session" }
+else { Write-Output 'Data: %APPDATA%\app.edenium.webext-qa' }

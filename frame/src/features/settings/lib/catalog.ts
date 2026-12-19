@@ -1,4 +1,5 @@
 import * as m from "$shared/i18n/messages";
+import { IS_WINDOWS } from "$shared/platform";
 export const fields = {
   "privacy.cleanup": {
     preview: true,
@@ -153,8 +154,8 @@ export const fields = {
   },
   "network.proxy": {
     section: "general",
-    label: m.pref_network_proxy,
-    description: m.pref_network_proxy_help_mac,
+    label: IS_WINDOWS ? m.pref_network_proxy_default : m.pref_network_proxy,
+    description: IS_WINDOWS ? m.pref_network_proxy_help_windows : m.pref_network_proxy_help_mac,
     initial: "system",
     options: [
       { value: "system", label: m.network_proxy_system },
@@ -164,9 +165,16 @@ export const fields = {
   },
   "network.proxy-address": {
     section: "general",
-    label: m.pref_network_proxy_address,
+    label: IS_WINDOWS ? m.pref_network_proxy_default_address : m.pref_network_proxy_address,
     description: m.pref_network_proxy_address_help,
     initial: "",
+  },
+  "network.profile-proxies": {
+    section: "general",
+    windowsOnly: true,
+    label: m.pref_network_profile_proxy,
+    description: m.pref_network_profile_proxy_help,
+    initial: "{}",
   },
   "general.home": {
     section: "general",

@@ -21,7 +21,9 @@ use zephium_webext::limits::{self, Platform};
 use zephium_webext::manifest::Manifest;
 use zephium_webext::{archive, crx, permissions, ExtensionId};
 
-use super::{Access, Entry, Original, Registry, WebExtensionView, WebExtensions};
+use super::{
+    Access, Entry, Original, Registry, WebExtensionInstallation, WebExtensionView, WebExtensions,
+};
 
 // Publication, registry joins and pruning share one process-wide lease,
 // including the background update coordinator's WebExtensions instance.
@@ -773,27 +775,52 @@ fn extension_state(
     }
 }
 
+impl WebExtensionInstallation {
+    fn check_profile(&self, profile: ProfileId) -> Result<(), String> {
+        if ProfileId::parse(&self.profile_id) != Some(profile) {
+            return Err("The extension profile changed. Open Extensions again.".into());
+        }
+        Ok(())
+    }
+
+    fn position(&self, profile: ProfileId, registry: &Registry) -> Result<usize, String> {
+        self.check_profile(profile)?;
+        let install = ExtensionInstallId::parse(&self.install_id).ok_or("Invalid installation.")?;
+        registry
+            .extensions
+            .iter()
+            .position(|entry| {
+                entry.id == self.id && ExtensionInstallId::parse(&entry.install) == Some(install)
+            })
+            .ok_or_else(|| "The installed extension changed. Open Extensions again.".into())
+    }
+}
+
 enum RegistryMutation {
-    Enabled { id: String, enabled: bool },
-    Pinned { id: String, pinned: bool },
-    Access { id: String, access: Access },
-    Uninstall { id: String },
+    Enabled(bool),
+    Pinned(bool),
+    Access(Access),
+    Uninstall,
 }
 
 async fn publish_mutation(
     root: PathBuf,
     profile: ProfileId,
+    installation: WebExtensionInstallation,
     mutation: RegistryMutation,
     active: impl Fn() -> bool + Send + 'static,
     dispatch: impl Fn(zephium_app::Command) -> bool + Send + 'static,
 ) -> Result<(), String> {
-    crate::webext::publication(move || execute_mutation(root, profile, mutation, active, dispatch))
-        .await
+    crate::webext::publication(move || {
+        execute_mutation(root, profile, installation, mutation, active, dispatch)
+    })
+    .await
 }
 
 fn execute_mutation(
     root: PathBuf,
     profile: ProfileId,
+    installation: WebExtensionInstallation,
     mutation: RegistryMutation,
     active: impl Fn() -> bool,
     dispatch: impl Fn(zephium_app::Command) -> bool,
@@ -809,33 +836,25 @@ fn execute_mutation(
         return Err("The browser is unavailable.".into());
     }
     let mut registry = extensions.registry(profile);
-    let id = match &mutation {
-        RegistryMutation::Enabled { id, .. }
-        | RegistryMutation::Pinned { id, .. }
-        | RegistryMutation::Access { id, .. }
-        | RegistryMutation::Uninstall { id } => id,
-    };
-    let position = registry
-        .extensions
-        .iter()
-        .position(|entry| &entry.id == id)
-        .ok_or("That extension isn't installed.")?;
+    // Check under the publication lock so a replacement at this store ID
+    // cannot inherit an older install's pending operation.
+    let position = installation.position(profile, &registry)?;
     let removed = match mutation {
-        RegistryMutation::Enabled { enabled, .. } => {
+        RegistryMutation::Enabled(enabled) => {
             registry.extensions[position].enabled = enabled;
             None
         }
-        RegistryMutation::Access { access, .. } => {
+        RegistryMutation::Access(access) => {
             registry.extensions[position].access = access;
             None
         }
-        RegistryMutation::Pinned { pinned, .. } => {
+        RegistryMutation::Pinned(pinned) => {
             // Where its button sits is the frame's business; the runtime
             // has nothing to reload.
             registry.extensions[position].pinned = pinned;
             return extensions.save_existing(profile, &registry);
         }
-        RegistryMutation::Uninstall { .. } => Some(registry.extensions.remove(position)),
+        RegistryMutation::Uninstall => Some(registry.extensions.remove(position)),
     };
     extensions.save_existing(profile, &registry)?;
     if let Some(entry) = removed {
@@ -855,14 +874,17 @@ fn execute_mutation(
 async fn mutate_profile(
     shell: &Handle,
     extensions: &WebExtensions,
-    profile: ProfileId,
+    installation: WebExtensionInstallation,
     mutation: RegistryMutation,
 ) -> Result<(), String> {
+    let profile = target(shell, None).await?.profile;
+    installation.check_profile(profile)?;
     let active = shell.callback_handle();
     let dispatch = active.clone();
     publish_mutation(
         extensions.root.clone(),
         profile,
+        installation,
         mutation,
         move || active.is_accepting_commands(),
         move |command| dispatch.dispatch(command),
@@ -873,18 +895,14 @@ async fn mutate_profile(
 pub(in crate::webext) async fn set_enabled(
     shell: &Handle,
     extensions: &WebExtensions,
-    id: &str,
+    installation: WebExtensionInstallation,
     enabled: bool,
 ) -> Result<(), String> {
-    let profile = target(shell, None).await?.profile;
     mutate_profile(
         shell,
         extensions,
-        profile,
-        RegistryMutation::Enabled {
-            id: id.to_owned(),
-            enabled,
-        },
+        installation,
+        RegistryMutation::Enabled(enabled),
     )
     .await
 }
@@ -892,18 +910,14 @@ pub(in crate::webext) async fn set_enabled(
 pub(in crate::webext) async fn set_pinned(
     shell: &Handle,
     extensions: &WebExtensions,
-    id: &str,
+    installation: WebExtensionInstallation,
     pinned: bool,
 ) -> Result<(), String> {
-    let profile = target(shell, None).await?.profile;
     mutate_profile(
         shell,
         extensions,
-        profile,
-        RegistryMutation::Pinned {
-            id: id.to_owned(),
-            pinned,
-        },
+        installation,
+        RegistryMutation::Pinned(pinned),
     )
     .await
 }
@@ -958,7 +972,7 @@ pub(in crate::webext) async fn retry(
 pub(in crate::webext) async fn set_access(
     shell: &Handle,
     extensions: &WebExtensions,
-    id: &str,
+    installation: WebExtensionInstallation,
     mode: &str,
     sites: Vec<String>,
 ) -> Result<(), String> {
@@ -973,26 +987,29 @@ pub(in crate::webext) async fn set_access(
         }
         _ => return Err("Unknown site access.".into()),
     };
-    let profile = target(shell, None).await?.profile;
     mutate_profile(
         shell,
         extensions,
-        profile,
-        RegistryMutation::Access {
-            id: id.to_owned(),
-            access,
-        },
+        installation,
+        RegistryMutation::Access(access),
     )
     .await
 }
 
-pub(in crate::webext) async fn open_options(shell: &Handle, id: &str) -> Result<(), String> {
+pub(in crate::webext) async fn open_options(
+    shell: &Handle,
+    extensions: &WebExtensions,
+    installation: WebExtensionInstallation,
+) -> Result<(), String> {
     let profile = target(shell, None).await?.profile;
-    shell.dispatch(zephium_app::Command::OpenWebExtensionOptions {
-        profile,
-        extension_id: id.to_owned(),
-    });
-    Ok(())
+    installation.position(profile, &extensions.registry(profile))?;
+    shell
+        .dispatch(zephium_app::Command::OpenWebExtensionOptions {
+            profile,
+            extension_id: installation.id,
+        })
+        .then_some(())
+        .ok_or_else(|| "The browser is unavailable.".to_owned())
 }
 
 pub(in crate::webext) fn answer_access(
@@ -1075,16 +1092,9 @@ pub(in crate::webext) fn access_removed(
 pub(in crate::webext) async fn uninstall(
     shell: &Handle,
     extensions: &WebExtensions,
-    id: &str,
+    installation: WebExtensionInstallation,
 ) -> Result<(), String> {
-    let profile = target(shell, None).await?.profile;
-    mutate_profile(
-        shell,
-        extensions,
-        profile,
-        RegistryMutation::Uninstall { id: id.to_owned() },
-    )
-    .await
+    mutate_profile(shell, extensions, installation, RegistryMutation::Uninstall).await
 }
 
 #[cfg(test)]
@@ -1102,20 +1112,81 @@ fn hardening_rejected_startup_delivery_settles_as_failed_instead_of_starting_for
 }
 
 #[cfg(test)]
+#[test]
+fn exact_installation_blocks_stale_extension_mutations() {
+    let root = tempfile::tempdir().unwrap();
+    let extensions = WebExtensions::new(root.path());
+    let first = ProfileId::generate();
+    let second = ProfileId::generate();
+    let id = "nngceckbapebfimnlniiiahkandclblb";
+    let install = |profile: ProfileId| {
+        let installation = WebExtensionInstallation {
+            profile_id: profile.to_string(),
+            install_id: ExtensionInstallId::generate().to_string(),
+            id: id.into(),
+        };
+        let registry = serde_json::from_value(serde_json::json!({"extensions": [{
+            "id": id, "install": installation.install_id, "name": "Fixture", "version": "1",
+            "description": "", "enabled": true, "package": "fixture", "compat": "fixture",
+            "permissions": [], "hosts": []
+        }]}))
+        .unwrap();
+        extensions.save(profile, &registry).unwrap();
+        installation
+    };
+    let a = install(first);
+    let b = install(second);
+    let mutate = |profile, installation, mutation| {
+        execute_mutation(
+            extensions.root.clone(),
+            profile,
+            installation,
+            mutation,
+            || true,
+            |command| match command {
+                zephium_app::Command::RemoveWebExtension { profile, .. }
+                | zephium_app::Command::SetWebExtensions { profile, .. } => profile == first,
+                _ => panic!("unexpected command"),
+            },
+        )
+    };
+    let second_before = std::fs::read(extensions.registry_path(second)).unwrap();
+    for action in [
+        RegistryMutation::Pinned(true),
+        RegistryMutation::Enabled(false),
+        RegistryMutation::Access(Access::Click),
+        RegistryMutation::Uninstall,
+    ] {
+        assert!(mutate(second, a.clone(), action).is_err());
+    }
+    let mut stale = b.clone();
+    stale.profile_id = first.to_string();
+    assert!(mutate(first, stale, RegistryMutation::Uninstall).is_err());
+    mutate(first, a.clone(), RegistryMutation::Pinned(true)).unwrap();
+    assert!(extensions.registry(first).extensions[0].pinned);
+    mutate(first, a.clone(), RegistryMutation::Enabled(false)).unwrap();
+    assert!(!extensions.registry(first).extensions[0].enabled);
+    mutate(first, a.clone(), RegistryMutation::Uninstall).unwrap();
+    assert!(extensions.registry(first).extensions.is_empty());
+    let replacement = install(first);
+    assert!(mutate(first, a, RegistryMutation::Uninstall).is_err());
+    assert_eq!(
+        extensions.registry(first).extensions[0].install,
+        replacement.install_id
+    );
+    assert_eq!(
+        std::fs::read(extensions.registry_path(second)).unwrap(),
+        second_before
+    );
+}
+
+#[cfg(test)]
 #[tokio::test(flavor = "current_thread")]
 async fn registry_mutations_leave_the_async_executor_responsive() {
     for mutation in [
-        RegistryMutation::Enabled {
-            id: "missing".into(),
-            enabled: false,
-        },
-        RegistryMutation::Access {
-            id: "missing".into(),
-            access: Access::Click,
-        },
-        RegistryMutation::Uninstall {
-            id: "missing".into(),
-        },
+        RegistryMutation::Enabled(false),
+        RegistryMutation::Access(Access::Click),
+        RegistryMutation::Uninstall,
     ] {
         let (ready, held) = std::sync::mpsc::channel();
         let (progress, observed) = std::sync::mpsc::channel();
@@ -1132,7 +1203,13 @@ async fn registry_mutations_leave_the_async_executor_responsive() {
         let (entered, started) = tokio::sync::oneshot::channel();
         let operation = tokio::spawn(async move {
             entered.send(()).unwrap();
-            publish_mutation(path, ProfileId::generate(), mutation, || true, |_| true).await
+            let profile = ProfileId::generate();
+            let installation = WebExtensionInstallation {
+                profile_id: profile.to_string(),
+                install_id: ExtensionInstallId::generate().to_string(),
+                id: "missing".into(),
+            };
+            publish_mutation(path, profile, installation, mutation, || true, |_| true).await
         });
         started.await.unwrap();
         let _ = progress.send(());

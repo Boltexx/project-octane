@@ -75,7 +75,7 @@
         {m.webext_installed()} <span class="count">{extensions.length}</span>
       </h2>
       <ul class="group">
-        {#each extensions as extension (extension.id)}
+        {#each extensions as extension (extension.install_id)}
           <ExtensionRow {extension} />
         {/each}
       </ul>
@@ -98,10 +98,14 @@
       <h3 class="group-title">{group.title()}</h3>
       <ul class="catalog">
         {#each group.entries as entry (entry.id)}
+          {@const shortcut = IS_WINDOWS && entry.shortcut}
           <CatalogCard
             {entry}
             installed={installedIds.has(entry.id)}
-            onget={() => openInTab(storeListing(entry.id))}
+            direct={!!shortcut}
+            pending={!!shortcut && webext.isPreparing()}
+            onget={() =>
+              shortcut ? void webext.prepare(shortcut) : openInTab(storeListing(entry.id))}
           />
         {/each}
       </ul>

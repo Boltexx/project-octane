@@ -40,6 +40,7 @@ const defaults = {
   "tabs.home": "",
   "network.proxy": "system",
   "network.proxy-address": "",
+  "network.profile-proxies": "{}",
   "time.track": "true",
   "time.retention": "90",
   "focus.minutes": "25",
@@ -222,11 +223,10 @@ export async function set(key: PreferenceKey, next: string) {
   }
 }
 
-/** Every preference back to how Zephium ships, one validated write at a
- *  time. False when any of them did not land. */
+/** Restore browser defaults without editing routes owned by individual profiles. */
 export async function resetAll(): Promise<boolean> {
   for (const key of Object.keys(defaults) as PreferenceKey[]) {
-    if (values[key] === defaults[key]) continue;
+    if (key === "network.profile-proxies" || values[key] === defaults[key]) continue;
     await set(key, defaults[key]);
     if (failed || values[key] !== defaults[key]) return false;
   }

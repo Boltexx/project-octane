@@ -31,6 +31,9 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[path = "profile_proxy.rs"]
+mod profile_proxy;
+
 struct Fixture {
     origin: String,
     denied: String,
@@ -257,7 +260,6 @@ fn make_view(
                 json!({"source":request.uri().to_string(),"payload":payload}),
             );
         })
-        .with_profile_name(name.to_owned())
         .with_visible(visible)
         .with_focused(false)
         .with_devtools(false)
@@ -272,6 +274,11 @@ fn make_view(
             position: wry::dpi::LogicalPosition::new(0, 0).into(),
             size: wry::dpi::LogicalSize::new(950, 700).into(),
         });
+    // An empty name requests the SDK default in a dedicated data folder,
+    // matching Octane's ordinary Windows profile construction.
+    if !name.is_empty() {
+        builder = builder.with_profile_name(name.to_owned());
+    }
     if enabled {
         builder = builder.with_browser_extension_startup_gate(gate);
     }
@@ -439,6 +446,31 @@ fn extensions(view: &WebView) -> Result<Value> {
     Ok(wait(rx)??)
 }
 
+fn add_extension(view: &WebView, folder: &Path) -> Result<(String, ICoreWebView2BrowserExtension)> {
+    let (tx, rx) = mpsc::channel();
+    let handler =
+        ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |status, item| {
+            let result = (|| -> windows::core::Result<(String, ICoreWebView2BrowserExtension)> {
+                status?;
+                let item = item.ok_or_else(|| windows::core::Error::from(E_ACCESSDENIED))?;
+                let mut id = PWSTR::null();
+                // SAFETY: a successful callback owns the extension interface.
+                unsafe {
+                    item.Id(&mut id)?;
+                }
+                Ok((take_pwstr(id), item))
+            })();
+            let _ = tx.send(result);
+            Ok(())
+        }));
+    // SAFETY: folder remains present for the entire lab run.
+    unsafe {
+        profile(view)?
+            .AddBrowserExtension(&HSTRING::from(folder.to_string_lossy().as_ref()), &handler)?;
+    }
+    Ok(wait(rx)??)
+}
+
 fn prepare(source: &Path, root: &Path) -> Result<PathBuf> {
     if source.is_dir() {
         return Ok(source.canonicalize()?);
@@ -466,6 +498,24 @@ fn prepare(source: &Path, root: &Path) -> Result<PathBuf> {
 
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "--profile-proxy" {
+        // Wry pumps controller creation callbacks without an internal timeout.
+        // Keep this unattended probe bounded even if WebView2 cannot start.
+        let (done, completion) = mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            if matches!(
+                completion.recv_timeout(Duration::from_secs(120)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                eprintln!("WebView2 profile proxy probe timed out");
+                std::process::exit(2);
+            }
+        });
+        let result = profile_proxy::run(Path::new(&args[1]));
+        drop(done);
+        let _ = watchdog.join();
+        return result;
+    }
     if args.len() == 3 && args[0] == "--prepare-windows" {
         zephium_webext::windows::prepare(Path::new(&args[1]), Some(&[args[2].clone()]))?;
         emit("prepared-windows", json!({"folder":args[1],"site":args[2]}));
@@ -587,32 +637,8 @@ pub fn run() -> Result<()> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let (tx, rx) = mpsc::channel();
-                let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
-                    move |status, item| {
-                        let result = (|| -> windows::core::Result<(String, ICoreWebView2BrowserExtension)> {
-                            status?;
-                            let item =
-                                item.ok_or_else(|| windows::core::Error::from(E_ACCESSDENIED))?;
-                            let mut id = PWSTR::null();
-                            // SAFETY: a successful callback owns the extension interface.
-                            unsafe {
-                                item.Id(&mut id)?;
-                            }
-                            Ok((take_pwstr(id), item))
-                        })();
-                        let _ = tx.send(result);
-                        Ok(())
-                    },
-                ));
-                // SAFETY: folder remains present for the entire lab run.
-                unsafe {
-                    profile(views.get(name).ok_or("unknown view")?)?.AddBrowserExtension(
-                        &HSTRING::from(folder.to_string_lossy().as_ref()),
-                        &handler,
-                    )?;
-                }
-                let (native_id, item) = wait(rx)??;
+                let (native_id, item) =
+                    add_extension(views.get(name).ok_or("unknown view")?, &folder)?;
                 last_id = native_id;
                 last_extension = Some(item);
                 if !Path::new(source).is_dir()

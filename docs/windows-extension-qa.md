@@ -11,7 +11,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop\run-webext-qa.ps1
 
 The launcher verifies **Octane Browser Extensions QA** and refuses a second instance.
 The binary, `revision.txt` and `build-profile.txt` live in `target\webext-qa`.
-Data stays in `%APPDATA%\app.zephium.webext-qa`; normal profiles are not imported.
+Data stays in `%APPDATA%\app.edenium.webext-qa`. Normal profiles are not imported.
 Execution policy changes only for the invoked PowerShell process.
 
 For repeatable checks without changing the usual QA session, append
@@ -30,7 +30,7 @@ Record each result individually, including build revision, extension version,
 WebView2 version and the exact failing step. Do not share credentials or complete
 authentication callback URLs. Use disposable accounts for credential tests.
 
-1. Install Bitwarden or Dark Reader using the sidebar **Add to Zephium** control.
+1. Install Bitwarden from the extension manager using **Add to Octane Browser**.
    The store's Add to Chrome control should be hidden. Review permissions and
    check installation settles without an error.
 2. On an ordinary webpage, open Utilities and the action. Check title/icon/badge,
@@ -59,21 +59,50 @@ authentication callback URLs. Use disposable accounts for credential tests.
     affecting only that install. Existing tabs/extensions must remain usable.
     A package rejected during preparation can instead stop at review.
 
-### Surfshark proxy extension (not yet platform-qualified)
+### Automated browser checks
 
-Run this only in **Octane Browser Extensions QA**, never by changing the regular Zephium
-profile. Install the official Surfshark extension from its Chrome Web Store listing
-through **Add to Zephium**. Its permission review should explain that `proxy` can
-affect all sites. Sign in only in the QA window; do not include credentials,
-authentication callback URLs, account names, or public IP addresses in reports.
+Run the following from the repository root with a fresh directory for each run.
 
-With a disposable test account if available, record the current public-IP region,
-connect Surfshark, and check a newly loaded page's region. Disconnect, reload, and
-confirm traffic returns to the prior route. Restart QA and verify the extension's
-enabled state and its connect/disconnect actions. Confirm the regular Zephium
-instance and other applications keep their original network route. These steps
-qualify the extension's actual proxy behavior; manifest acceptance or a successful
-install alone does not.
+```powershell
+cargo build --locked -p zephium-webext-windows --features lab --bin webext-lab-windows
+target\debug\webext-lab-windows.exe --profile-proxy "$PWD\target\proxy-profiles-$([guid]::NewGuid())"
+node --test crates/zephium-webext/src/windows/*.test.mjs crates/zephium-webext/tests/windows-popup.native.mjs
+cargo test --locked -p zephium-desktop --lib webext
+cargo test --locked -p zephium-app -p zephium-engine -p zephium-core --lib -- proxy network:: shell::tests::profiles
+pnpm -C frame test:component WebExtensionManager ExtensionRow WebExtensionReview ProxyRows WindowsProfileProxy
+```
+
+The proxy lab uses a local Manifest V3 extension and two WebView2 data
+directories. Twelve HTTP requests verify direct traffic, separate active
+routes, both routes after a restart, and independent disconnect. Four HTTPS
+CONNECT requests verify proxy selection before and after the restart. The
+listeners reject the tunnel locally without establishing TLS. The popup test
+uses a synthetic form and checks that only the chosen tab in profile A changes.
+Run the provider checks below separately.
+
+### Surfshark and Bitwarden in two profiles
+
+In **Octane Browser Extensions QA**, create two regular profiles. Use disposable
+test accounts. Record only the profile labels, extension versions, expected and
+observed regions, and test results. Omit credentials, callback URLs and IPs.
+
+1. In each profile open **Settings → General → Network**. Set **Proxy for**
+   that profile to **Use system proxy**, save, then restart Octane. Leave
+   the browser default unchanged. Keep any system VPN in a known state.
+2. Open **Extensions** in A and install Surfshark and Bitwarden. Review the
+   permissions, including Surfshark's ability to affect all sites. Install
+   only Surfshark in B. Confirm Bitwarden is absent there.
+3. Connect A to Czechia. Check the region on a fresh page. Unlock Bitwarden
+   and fill a login on a matching test origin. Verify a second tab stays
+   untouched. Switch to B, connect to the United States and check the region.
+4. Return to A and verify Czechia again. Disconnect B, confirm its prior
+   route returns, and verify A and unrelated Windows applications are unaffected.
+5. Reconnect B and restart QA. Check each region against that profile's
+   selected reconnect policy. Disable or remove Surfshark in B and verify
+   that A still has its original installation, pin and network route.
+6. With the extensions off, set two different local HTTP or SOCKS5 endpoints.
+   Restart, confirm the route seen by each listener and then restore **Use
+   browser default** in only one profile. Verify the other keeps its override.
 
 The keyed fixture at `crates/zephium-webext-windows/fixtures/storage` can be
 installed via **Install from file > Unpacked folder**. Save its value, switch

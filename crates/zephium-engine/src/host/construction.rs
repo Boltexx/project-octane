@@ -1502,7 +1502,9 @@ impl EngineHost {
                 // Wry disables SmartScreen in its default argument set. Keep
                 // only the browser-UI suppressions so content protection stays
                 // enabled in the WebView2 runtime.
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(crate::network::browser_arguments(Some(
+                    partition.profile(),
+                )))
                 .with_browser_accelerator_keys(false)
                 // Ctrl and the wheel zoom a person's page; the zoom listener
                 // brings what they do into the site's remembered level. Keys
@@ -3032,7 +3034,7 @@ impl EngineHost {
                 .with_page_close_policy(wry::PageClosePolicy::Ignore);
             use wry::WebViewBuilderExtWindows;
             let builder = builder
-                .with_additional_browser_args(crate::network::browser_arguments())
+                .with_additional_browser_args(crate::network::browser_arguments(Some(profile)))
                 .with_browser_accelerator_keys(false)
                 .with_environment_created_handler(move |environment| {
                     let Ok(mut slot) = observed.try_borrow_mut() else {

@@ -52,6 +52,7 @@ export type CatalogEntry = {
   id: string;
   name: string;
   blurb: () => string;
+  shortcut?: "catalog:bitwarden" | "catalog:surfshark";
   /** Its Web Store icon, bundled so the page makes no request for it. */
   icon?: string;
 };
@@ -74,6 +75,7 @@ export const catalog: CatalogGroup[] = [
       {
         id: "nngceckbapebfimnlniiiahkandclblb",
         name: "Bitwarden",
+        shortcut: "catalog:bitwarden",
         blurb: m.webext_catalog_bitwarden,
         icon: iconBitwarden,
       },

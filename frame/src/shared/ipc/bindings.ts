@@ -330,12 +330,12 @@ export const commands = {
 	webExtensionConfirm: (id: string, reviewId: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_confirm", { id, reviewId })),
 	webExtensionCancel: (reviewId: string) => __TAURI_INVOKE<void>("web_extension_cancel", { reviewId }),
 	webExtensionList: () => typedError<WebExtensionView[], string>(__TAURI_INVOKE("web_extension_list")),
-	webExtensionSetEnabled: (id: string, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_enabled", { id, enabled })),
+	webExtensionSetEnabled: (installation: WebExtensionInstallation, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_enabled", { installation, enabled })),
 	/**  Puts the extension's button in the address field, or back in the tray. */
-	webExtensionSetPinned: (id: string, pinned: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_pinned", { id, pinned })),
+	webExtensionSetPinned: (installation: WebExtensionInstallation, pinned: boolean) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_pinned", { installation, pinned })),
 	/**  Retries only the exact installation displayed in the Extensions page. */
 	webExtensionRetry: (profileId: string, installId: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_retry", { profileId, installId })),
-	webExtensionUninstall: (id: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_uninstall", { id })),
+	webExtensionUninstall: (installation: WebExtensionInstallation) => typedError<null, string>(__TAURI_INVOKE("web_extension_uninstall", { installation })),
 	/**
 	 *  Answers an extension's run-time request for access; granted access is
 	 *  kept for the next launch.
@@ -345,14 +345,15 @@ export const commands = {
 	 *  Chooses which sites an extension may use: `all` it asked for, only on
 	 *  `click`, or the listed `sites`.
 	 */
-	webExtensionSetAccess: (id: string, mode: string, sites: string[]) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_access", { id, mode, sites })),
-	webExtensionOpenOptions: (id: string) => typedError<null, string>(__TAURI_INVOKE("web_extension_open_options", { id })),
+	webExtensionSetAccess: (installation: WebExtensionInstallation, mode: string, sites: string[]) => typedError<null, string>(__TAURI_INVOKE("web_extension_set_access", { installation, mode, sites })),
+	webExtensionOpenOptions: (installation: WebExtensionInstallation) => typedError<null, string>(__TAURI_INVOKE("web_extension_open_options", { installation })),
 	/**
 	 *  Lets the user pick a `.crx` or `.zip` file, or with `folder` an unpacked
 	 *  extension, and returns what they are asked to approve; `None` when they
 	 *  cancel the picker.
 	 */
 	webExtensionChooseFile: (folder: boolean) => typedError<{
+	profile_id: string,
 	/**  Identifies the package/profile shown by this particular review. */
 	review_id: string,
 	id: string,
@@ -373,7 +374,7 @@ export const commands = {
 	 *  Reviews the newest store version of an extension whose update waits for
 	 *  the user's approval.
 	 */
-	webExtensionReviewUpdate: (id: string) => typedError<WebExtensionReview, string>(__TAURI_INVOKE("web_extension_review_update", { id })),
+	webExtensionReviewUpdate: (installation: WebExtensionInstallation) => typedError<WebExtensionReview, string>(__TAURI_INVOKE("web_extension_review_update", { installation })),
 	/**
 	 *  Reads only platform capability state. It never enumerates credentials,
 	 *  relying parties, or extension-owned vault data and never opens native UI.
@@ -3529,7 +3530,15 @@ export type WebExtensionAccessRequestView = {
 
 export type WebExtensionAccessRequested = WebExtensionAccessRequestView;
 
+/**  The exact row the user acted on. Store IDs alone are shared across profiles. */
+export type WebExtensionInstallation = {
+	profile_id: string,
+	install_id: string,
+	id: string,
+};
+
 export type WebExtensionReview = {
+	profile_id: string,
 	/**  Identifies the package/profile shown by this particular review. */
 	review_id: string,
 	id: string,

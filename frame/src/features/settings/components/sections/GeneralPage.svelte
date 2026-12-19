@@ -10,6 +10,8 @@
   import HomePageRow from "../HomePageRow.svelte";
   import ProxyRows from "../ProxyRows.svelte";
   import { preferences } from "$domain/preferences";
+  import { tabs } from "$domain/tabs";
+  import { IS_WINDOWS } from "$shared/platform";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Button from "$shared/ui/Button";
   import Icon from "$shared/ui/Icon";
@@ -63,7 +65,9 @@
   />{#if preferences.value("tabs.startup") === "pages"}<StartupPages />{/if}<HomePageRow
   /></SettingsGroup
 >
-<SettingsGroup title={m.network_group()}><ProxyRows /></SettingsGroup>
+{#if !IS_WINDOWS || tabs.profile()?.kind !== "incognito"}
+  <SettingsGroup title={m.network_group()}><ProxyRows /></SettingsGroup>
+{/if}
 <SettingsGroup title={m.section_languages()}><LanguageRow /></SettingsGroup>
 <SettingsGroup title={m.general_data_group()}>
   <ImportBrowserData />

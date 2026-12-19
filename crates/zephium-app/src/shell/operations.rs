@@ -898,6 +898,9 @@ impl Shell {
             };
             return self.operation_set_work_screenshots(change);
         }
+        if key == zephium_core::proxy::PROFILE_PROXIES && !self.allows_profile_routes(&value) {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidInput);
+        }
         if !self.store.set_app_setting(key.clone(), value.clone()) {
             return operation_result(
                 OperationOutcome::Rejected,
@@ -916,7 +919,7 @@ impl Shell {
         }
         self.tab_preferences.apply(&key, &value);
         if self.proxy.apply(&key, &value) {
-            self.engine.set_proxy(self.proxy.server());
+            self.publish_routes();
         }
         if key == "tabs.automatic-pip" && value == "false" {
             self.engine.cancel_automatic_pip();

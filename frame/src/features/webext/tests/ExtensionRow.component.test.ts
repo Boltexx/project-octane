@@ -71,13 +71,18 @@ test("an update waiting for approval can be reviewed", async () => {
   render(ExtensionRow, { extension: extension({ held_update: "4.10.0" }) });
   await expect.element(page.getByText(/Version 4\.10\.0 needs your approval/)).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "Review" }));
-  expect(actions.reviewUpdate).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh");
+  expect(actions.reviewUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ profile_id: "profile-a", install_id: "install-a" }),
+  );
 });
 
 test("the switch turns the extension off", async () => {
   render(ExtensionRow, { extension: extension() });
   await userEvent.click(page.getByRole("switch", { name: "Turn Dark Reader on or off" }));
-  expect(actions.setEnabled).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh", false);
+  expect(actions.setEnabled).toHaveBeenCalledWith(
+    expect.objectContaining({ profile_id: "profile-a", install_id: "install-a" }),
+    false,
+  );
 });
 
 test("removing asks first", async () => {
@@ -87,7 +92,9 @@ test("removing asks first", async () => {
   await expect.element(page.getByText("Remove Dark Reader and its data?")).toBeVisible();
   expect(actions.uninstall).not.toHaveBeenCalled();
   await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }));
-  expect(actions.uninstall).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh");
+  expect(actions.uninstall).toHaveBeenCalledWith(
+    expect.objectContaining({ profile_id: "profile-a", install_id: "install-a" }),
+  );
 });
 
 test("specific sites are edited in place and saved as the user typed them", async () => {
@@ -97,7 +104,9 @@ test("specific sites are edited in place and saved as the user typed them", asyn
   await userEvent.fill(page.getByRole("textbox", { name: "Add site" }), "github.com");
   await userEvent.keyboard("{Enter}");
   await userEvent.click(page.getByRole("button", { name: "Done" }));
-  expect(actions.setAccess).toHaveBeenCalledWith("eimadpbcbfnmbkopoojfekhnkhdbieeh", "sites", [
-    "github.com",
-  ]);
+  expect(actions.setAccess).toHaveBeenCalledWith(
+    expect.objectContaining({ profile_id: "profile-a", install_id: "install-a" }),
+    "sites",
+    ["github.com"],
+  );
 });

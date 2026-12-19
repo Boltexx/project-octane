@@ -3580,8 +3580,12 @@ impl Engine for WebviewEngine {
         NativeDispatch::from_scheduled(dispatched)
     }
 
-    fn set_proxy(&self, proxy: Option<zephium_core::proxy::ProxyServer>) {
-        network::set(proxy);
+    fn set_proxy(
+        &self,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+        profiles: zephium_core::proxy::ProfileProxies,
+    ) {
+        network::set(proxy, profiles);
     }
 
     fn set_shortcuts(&self, shortcuts: Vec<Shortcut>) {

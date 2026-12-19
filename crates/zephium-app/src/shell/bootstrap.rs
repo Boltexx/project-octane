@@ -12,7 +12,11 @@ impl Shell {
             return;
         }
         // Before any view exists: none may start out on the wrong route.
-        self.engine.set_proxy(self.proxy.server());
+        if !self.bootstrap_routes() {
+            crate::diagnostic!("bootstrap: profile network settings unavailable");
+            self.report_terminal_failure(ShellTerminalFailure::SessionUnavailable);
+            return;
+        }
         // Runtime update state is independent of session recovery and chrome
         // reloads. Querying the sticky engine state also repairs a callback
         // that arrived before the shell callback ingress was installed.

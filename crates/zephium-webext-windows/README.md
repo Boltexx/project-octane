@@ -37,6 +37,34 @@ host-opened popup or script `.click()` must not be reported as a real toolbar
 action click. A missing tab mapping or gesture path is a finding to report,
 not permission to implement a replacement `chrome.tabs` or action dispatcher.
 
+## Native proxy isolation
+
+After building the lab, run this from the repository root in PowerShell.
+
+```powershell
+target\debug\webext-lab-windows.exe --profile-proxy "$PWD\target\proxy-profiles-$(Get-Random)"
+```
+
+The directory must be new. The lab installs the same local Manifest V3
+fixture in two live default profiles, each in its own WebView2 data folder
+and browser process. Its service worker sets and clears `chrome.proxy.settings`.
+Three loopback listeners observe twelve actual HTTP requests. Both profiles
+start direct, A connects, then B connects to a different proxy. The lab
+waits for both original processes to exit normally, reopens both profiles
+without reinstalling the fixture, checks both routes again, then disconnects
+A and B separately.
+
+For each profile before and after the restart, the lab also requests
+an HTTPS URL on a fresh loopback port. It checks which proxy receives
+the corresponding `CONNECT` request, then replies with a local 403.
+The four `CONNECT` checks are counted separately from the twelve HTTP
+requests. No TLS connection is established or intercepted.
+
+The listeners never forward requests. Success emits `profile_proxy_complete`
+and exits with code zero. This checks native proxy routing on the installed
+runtime. Surfshark account access, remote exit regions and product startup
+still require separate acceptance tests.
+
 ## Direct scenarios
 
 ```powershell

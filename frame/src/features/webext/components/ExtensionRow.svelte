@@ -69,9 +69,9 @@
   ]);
 
   function select(id: string) {
-    if (id === "options") void webext.openOptions(extension.id);
-    else if (id === "pin") void webext.setPinned(extension.id, !extension.pinned);
-    else if (id === "all" || id === "click") void webext.setAccess(extension.id, id);
+    if (id === "options") void webext.openOptions(extension);
+    else if (id === "pin") void webext.setPinned(extension, !extension.pinned);
+    else if (id === "all" || id === "click") void webext.setAccess(extension, id);
     else if (id === "sites") editingSites = true;
     else if (id === "remove") removing = true;
   }
@@ -100,10 +100,8 @@
       {:else if extension.held_update}
         <span class="status-line" data-tone="warning">
           <span class="status">{m.webext_state_update({ version: extension.held_update })}</span>
-          <button
-            type="button"
-            class="inline"
-            onclick={() => void webext.reviewUpdate(extension.id)}>{m.webext_review()}</button
+          <button type="button" class="inline" onclick={() => void webext.reviewUpdate(extension)}
+            >{m.webext_review()}</button
           >
         </span>
       {:else if extension.state === "starting"}
@@ -128,7 +126,7 @@
       label={m.webext_turned_on({ name: extension.name })}
       labelHidden
       checked={extension.enabled}
-      onchange={(on) => void webext.setEnabled(extension.id, on)}
+      onchange={(on) => void webext.setEnabled(extension, on)}
     />
     <Menu
       label={m.webext_more({ name: extension.name })}
@@ -156,7 +154,7 @@
         variant="danger"
         onclick={() => {
           removing = false;
-          void webext.uninstall(extension.id);
+          void webext.uninstall(extension);
         }}>{m.webext_remove()}</Button
       >
     </div>

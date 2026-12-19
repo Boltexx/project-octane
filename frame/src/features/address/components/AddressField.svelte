@@ -95,6 +95,7 @@
   let removing = $state(false);
   $effect(() => {
     void listedId;
+    void listedInstalled?.install_id;
     removing = false;
   });
   $effect(() => {
@@ -434,7 +435,7 @@
           variant="danger"
           onclick={() => {
             removing = false;
-            if (listedInstalled) void webext.uninstall(listedInstalled.id);
+            if (listedInstalled) void webext.uninstall(listedInstalled);
           }}>{m.webext_remove()}</Button
         >
       </div>

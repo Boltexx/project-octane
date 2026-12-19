@@ -19,7 +19,7 @@
     if (event.key === "Escape" && !busy) {
       event.preventDefault();
       event.stopPropagation();
-      void webext.answerAccess(false);
+      void webext.answerAccess(false, request);
     }
   }
 </script>
@@ -68,11 +68,15 @@
       bind:ref={denyButton}
       variant="secondary"
       disabled={busy}
-      onclick={() => void webext.answerAccess(false)}
+      onclick={() => void webext.answerAccess(false, request)}
     >
       Deny
     </Button>
-    <Button variant="primary" pending={busy} onclick={() => void webext.answerAccess(true)}>
+    <Button
+      variant="primary"
+      pending={busy}
+      onclick={() => void webext.answerAccess(true, request)}
+    >
       Allow
     </Button>
   </div>

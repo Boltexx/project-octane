@@ -18,6 +18,7 @@
   let armed = $state(false);
   $effect(() => {
     void listedId;
+    void installed?.install_id;
     armed = false;
   });
   $effect(() => {
@@ -51,7 +52,7 @@
     onclick={() => {
       if (!armed) return void (armed = true);
       armed = false;
-      void webext.uninstall(installed.id);
+      void webext.uninstall(installed);
     }}
   >
     <Icon icon={Delete02Icon} size={16} />

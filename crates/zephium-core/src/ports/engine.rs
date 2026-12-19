@@ -960,7 +960,12 @@ pub trait Engine {
     fn set_shortcuts(&self, shortcuts: Vec<Shortcut>);
     /// The proxy views created from now on go through, or none for the
     /// system's. Views already open keep what they were made with.
-    fn set_proxy(&self, _proxy: Option<crate::proxy::ProxyServer>) {}
+    fn set_proxy(
+        &self,
+        _proxy: Option<crate::proxy::ProxyServer>,
+        _profiles: crate::proxy::ProfileProxies,
+    ) {
+    }
     /// Prebuild a hidden webview for `partition` so the next open adopts it
     /// instead of paying the renderer spawn. Safe moment: after a page load.
     fn warm_spare(&self, _partition: Partition) {}

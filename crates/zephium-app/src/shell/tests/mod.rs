@@ -302,6 +302,7 @@ pub(crate) struct FakeEngine {
     held_picker: Mutex<Option<zephium_core::blocker::ElementPickerCompletion>>,
     calls: Mutex<Vec<String>>,
     proxies: Mutex<Vec<Option<String>>>,
+    profile_proxies: Mutex<zephium_core::proxy::ProfileProxies>,
     previews: Mutex<Vec<Option<zephium_core::ports::engine::DropPreview>>>,
     extension_browser_surfaces: Mutex<Vec<ExtensionBrowserSurface>>,
     extension_action_requests: Mutex<Vec<(ProfileId, ItemId, ExtensionBrowserSurfaceGeneration)>>,
@@ -764,7 +765,12 @@ impl Engine for FakeEngine {
         self.log(format!("reload {id}"));
         self.native_admission()
     }
-    fn set_proxy(&self, proxy: Option<zephium_core::proxy::ProxyServer>) {
+    fn set_proxy(
+        &self,
+        proxy: Option<zephium_core::proxy::ProxyServer>,
+        profiles: zephium_core::proxy::ProfileProxies,
+    ) {
+        *self.profile_proxies.lock().unwrap() = profiles;
         self.proxies
             .lock()
             .unwrap()
@@ -1583,6 +1589,11 @@ impl Store for FakeStore {
             return Some("false".into());
         }
         self.settings.lock().unwrap().get(key).cloned()
+    }
+    fn app_setting_readback(&self, key: &str) -> zephium_core::ports::store::AppSettingReadback {
+        use zephium_core::ports::store::AppSettingReadback;
+        self.app_setting(key)
+            .map_or(AppSettingReadback::Missing, AppSettingReadback::Value)
     }
     fn set_app_setting(&self, key: String, value: String) -> bool {
         if self

@@ -5,6 +5,7 @@ import ProxyRows from "../components/ProxyRows.svelte";
 
 const state = vi.hoisted(() => ({ values: {} as Record<string, string>, failed: false }));
 
+vi.mock("$shared/platform", () => ({ IS_MAC: true, IS_WINDOWS: false }));
 vi.mock("$domain/preferences", () => ({
   preferences: {
     value: (key: string) => state.values[key] ?? "",
