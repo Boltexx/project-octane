@@ -1,15 +1,17 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { BookmarkCall, BookmarkResponse } from "$shared/ipc/bindings";
+import type { BookmarkCall, BookmarkResponse, DownloadView } from "$shared/ipc/bindings";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
+import { webext } from "$domain/webext";
 import TopChromeStage from "./TopChromeStage.svelte";
 
 const native = vi.hoisted(() => ({
+  downloads: [] as DownloadView[],
   back: vi.fn(async (_id: string) => ({ operation_id: "back", accepted: true })),
   forward: vi.fn(async (_id: string) => ({ operation_id: "forward", accepted: true })),
   reload: vi.fn(async (_id: string) => ({ operation_id: "reload", accepted: true })),
@@ -34,6 +36,13 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsForward: native.forward,
     tabsReload: native.reload,
     tabsActivate: native.activate,
+    webExtensionList: async () => ({ status: "ok", data: [] }),
+    downloadCall: async (_profile, call) => {
+      const cleanup = { running: false, error: null };
+      return call.kind === "updates"
+        ? { kind: "updates", cleanup, entries: native.downloads, removed: [] }
+        : { kind: "page", cleanup, entries: native.downloads, next: null, supported: true };
+    },
     bookmarkCall: native.bookmarkCall,
     runCommand: native.runCommand,
     chromeMenuPopup: native.chromeMenu,
@@ -46,6 +55,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 afterEach(() => {
+  native.downloads = [];
   surface.dispose();
   tabs.dispose();
   vi.clearAllMocks();
@@ -53,13 +63,17 @@ afterEach(() => {
 
 let snapshot = 2;
 
-async function openChrome(kind: "default" | "incognito" = "default") {
+async function openChrome(
+  kind: "default" | "incognito" = "default",
+  url: string | null = "https://docs.example/guide",
+) {
   await surface.init();
   await tabs.init();
   const tab = tabFixture({
     id: "tab-1",
-    title: "Zephium docs",
-    url: "https://docs.example/guide",
+    projection_revision: revision(++snapshot),
+    title: url === null ? "" : "Octane docs",
+    url,
     can_go_back: true,
     can_go_forward: true,
   });
@@ -74,6 +88,7 @@ async function openChrome(kind: "default" | "incognito" = "default") {
     active: tab.id,
     split_group: null,
   });
+  await webext.refresh();
   await page.viewport(1100, 220);
   return render(TopChromeStage);
 }
@@ -105,6 +120,89 @@ test("the empty space after the tabs is an explicit native window drag target", 
     row.getBoundingClientRect().right - rightPadding - strip.getBoundingClientRect().right;
   expect(emptySpace).toBeGreaterThan(24);
 });
+
+test("the selected tab meets the toolbar in both themes and the compact profile remains accessible", async () => {
+  const screen = await openChrome();
+  const chrome = screen.container.querySelector<HTMLElement>(".horizon-chrome")!;
+  const active = chrome.querySelector<HTMLElement>('[data-selected="true"]')!;
+  const row = chrome.querySelector<HTMLElement>(".chrome-tabs-row")!;
+  const profile = chrome.querySelector<HTMLElement>(".profile-switcher")!;
+  const address = chrome.querySelector<HTMLInputElement>("[data-zephium-address]")!;
+  const theme = document.documentElement.dataset.theme;
+  try {
+    for (const mode of ["dark", "light"]) {
+      document.documentElement.dataset.theme = mode;
+      expect(active.getBoundingClientRect().bottom).toBe(row.getBoundingClientRect().bottom);
+      expect(getComputedStyle(active).backgroundColor).toBe(
+        getComputedStyle(chrome).backgroundColor,
+      );
+      expect(address.value).toBe("docs.example");
+    }
+
+    await page.viewport(640, 220);
+    expect(profile.getBoundingClientRect().width).toBe(30);
+    expect(profile.getAttribute("aria-label")).toContain("Default");
+    expect(address.getBoundingClientRect().width).toBeGreaterThan(180);
+    expect(chrome.scrollWidth).toBe(chrome.clientWidth);
+    address.focus();
+    expect(address.value).toBe("https://docs.example/guide");
+  } finally {
+    if (theme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }
+});
+
+test("the horizontal address exposes a warning on an insecure host", async () => {
+  const screen = await openChrome("default", "http://docs.example/guide");
+  const warning = screen.getByRole("img", { name: "Connection is not encrypted" });
+  await expect.element(warning).toBeVisible();
+  await expect.element(warning).toHaveAttribute("title", "Connection is not encrypted");
+});
+
+test("the blank tab has a visible label without altering the native title", async () => {
+  const screen = await openChrome("default", null);
+  const active = screen.container.querySelector('[data-selected="true"]')!;
+  const title = active.querySelector("[data-zephium-tab-label]")!;
+  expect(title.textContent).toBe("");
+  expect(getComputedStyle(title, "::before").content).toBe('"New tab"');
+  expect(active.querySelector("[aria-current]")?.getAttribute("aria-label")).toBe("New tab");
+});
+
+test("the Web Store action appears once beside the extension controls", async () => {
+  const screen = await openChrome(
+    "default",
+    "https://chromewebstore.google.com/detail/example/abcdefghijklmnopabcdefghijklmnop",
+  );
+  const actions = screen.container.querySelectorAll("[data-extension-store-install]");
+  expect(actions).toHaveLength(1);
+  expect(actions[0]!.closest("[data-extension-controls]")).not.toBeNull();
+  expect(screen.container.querySelector(".horizon-chrome")?.getBoundingClientRect().height).toBe(
+    112,
+  );
+});
+
+test.each(["Downloads", "Show downloads"])(
+  "%s opens the downloads page in horizontal mode",
+  async (name) => {
+    native.downloads = [
+      {
+        id: "00000000000000000000000009",
+        revision: "00000001",
+        created_at: "1",
+        filename: "example.txt",
+        source: "https://example.com",
+        source_is_context: false,
+        state: "receiving",
+        received: "10",
+        total: "100",
+        error: null,
+      },
+    ];
+    const screen = await openChrome();
+    await userEvent.click(screen.getByRole("button", { name, exact: true }));
+    expect(native.runCommand).toHaveBeenCalledExactlyOnceWith("browser.downloads");
+  },
+);
 
 test("navigation, browser menu, and profile menu use their existing native APIs", async () => {
   const screen = await openChrome();

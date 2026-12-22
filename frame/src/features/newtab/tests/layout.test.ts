@@ -4,6 +4,24 @@ import { layout } from "../lib/layout";
 const FULL = { controls: [32, 32], clock: true };
 
 describe("layout", () => {
+  it("fits centered search beneath the clock in a short desktop window", () => {
+    const page = layout(664, 356, { ...FULL, topbar: true });
+    expect(page.notch.width).toBe(0);
+    expect(page.mark.y).toBeGreaterThan(41);
+    expect(page.when).toBeGreaterThan(page.mark.y + page.mark.h);
+    expect(page.field.y).toBeGreaterThan(page.when! + 20);
+    expect(page.field.x + page.field.w / 2).toBe(332);
+    expect(page.field.y + page.field.h + 12 + 84).toBeLessThan(356 - 58);
+  });
+
+  it("keeps the search field centered when the desktop header is disabled", () => {
+    const page = layout(1200, 800, { ...FULL, clock: false, wordmark: false, topbar: true });
+    expect(page.when).toBeNull();
+    expect(page.mark.h).toBe(0);
+    expect(page.field.x + page.field.w / 2).toBe(600);
+    expect(page.field.y).toBeLessThan(layout(1200, 800, { ...FULL, topbar: true }).field.y);
+  });
+
   it("stands the name low in the open sky with the time and the date under it", () => {
     const page = layout(1200, 800, FULL);
     expect(page.horizon).toBe(480);

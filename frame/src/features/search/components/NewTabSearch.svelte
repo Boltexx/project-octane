@@ -80,7 +80,7 @@
 
   function measure() {
     available = Math.max(
-      160,
+      64,
       Math.min(520, window.innerHeight - root.getBoundingClientRect().bottom - 32),
     );
   }
@@ -102,11 +102,18 @@
   onMount(() => {
     input?.focus();
     measure();
+    // The toolbar start page can reflow after the window resize, for example
+    // when the clock is toggled or a tab's layout finishes mounting.
+    const layout = new ResizeObserver(measure);
+    layout.observe(root);
+    const pane = root.closest(".newtab");
+    if (pane) layout.observe(pane);
     window.addEventListener("resize", measure);
     const stop = surface.mount();
     const unpark = input ? parkCaret(input) : () => {};
     return () => {
       window.removeEventListener("resize", measure);
+      layout.disconnect();
       unpark();
       stop();
     };
@@ -230,9 +237,14 @@
     min-height: 44px;
     padding-inline: 18px;
     gap: 11px;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
+    border-radius: var(--start-radius, 0);
+    background: var(--start-fill, transparent);
+    box-shadow: var(--start-shadow, none);
+  }
+
+  .dock .bar :global(.ui-search[data-size]:focus-within) {
+    outline: 2px solid var(--start-focus, transparent);
+    outline-offset: 2px;
   }
 
   .dock .bar :global(.ui-search[data-size] svg) {

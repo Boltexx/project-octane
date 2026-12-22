@@ -63,7 +63,13 @@
   // A tab with no page yet is a different thing from a page whose site simply
   // supplies no icon, and the row should say which.
   let fallback = $derived(tabFallbackIcon(tab.content));
-  let indent = $derived(grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  let indent = $derived(topbar ? 11 : grouped ? 8 : 8 + Math.min(depth, 8) * 13);
+  let placeholder = $derived(
+    topbar && !tab.title && !tab.url && !tab.failure && (tab.content ?? "web") === "web"
+      ? m.new_tab()
+      : undefined,
+  );
+  let label = $derived(tab.title || placeholder || m.untitled_tab());
 </script>
 
 <li
@@ -84,7 +90,7 @@
     class="tab-open"
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
-    aria-label={tab.title || m.untitled_tab()}
+    aria-label={label}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -102,7 +108,7 @@
       {fallback}
       notched={!!tab.audio}
     />
-    <span data-zephium-tab-label class="tab-label">{tab.title}</span>
+    <span data-zephium-tab-label class="tab-label" data-empty={placeholder}>{tab.title}</span>
   </button>
   {#if tab.audio}
     <AudioControl
@@ -124,7 +130,7 @@
   {#if closable}
     <button
       type="button"
-      aria-label={m.close_named_tab({ title: tab.title || m.untitled_tab() })}
+      aria-label={m.close_named_tab({ title: label })}
       title={m.close_tab()}
       class="tab-close"
       onclick={closeTab}
@@ -157,14 +163,6 @@
       color var(--motion-base) var(--ease-out);
   }
 
-  .browse-tab-topbar {
-    flex: 0 0 clamp(112px, 18vw, 196px);
-    min-width: 0;
-    max-width: 220px;
-    height: 30px;
-    border-radius: var(--radius-row);
-  }
-
   .browse-tab-grouped {
     border-radius: 0;
   }
@@ -190,6 +188,57 @@
     box-shadow: inset 0 0 0 1px var(--color-accent);
   }
 
+  .browse-tab-topbar {
+    flex: 0 1 auto;
+    inline-size: clamp(128px, 18vw, 208px);
+    min-inline-size: 112px;
+    block-size: 28px;
+    border-radius: var(--radius-inset);
+    font-size: var(--text-label);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+
+  .browse-tab-topbar[data-selected="true"]:not(.browse-tab-grouped) {
+    z-index: 1;
+    block-size: 32px;
+    border-radius: var(--radius-row) var(--radius-row) 0 0;
+    background: var(--color-surface);
+    box-shadow: none;
+    color: var(--color-text);
+  }
+
+  /* The two mirrored cutouts meet the toolbar without adding a tab target
+     over the next row or changing the native drag region. */
+  .browse-tab-topbar[data-selected="true"]::before,
+  .browse-tab-topbar[data-selected="true"]::after {
+    position: absolute;
+    inset-block-end: 0;
+    inline-size: 8px;
+    block-size: 8px;
+    background: radial-gradient(circle at top left, transparent 7.5px, var(--color-surface) 8px);
+    content: "";
+    pointer-events: none;
+  }
+
+  .browse-tab-topbar[data-selected="true"]::before {
+    left: -8px;
+  }
+
+  .browse-tab-topbar[data-selected="true"]::after {
+    right: -8px;
+    transform: scaleX(-1);
+  }
+
+  :global(.browse-tab-topbar[data-selected="false"]:not(:hover))
+    + .browse-tab-topbar[data-selected="false"]:not(:hover)::before {
+    position: absolute;
+    inset-inline-start: -1px;
+    block-size: 15px;
+    border-inline-start: 1px solid var(--color-border-strong);
+    content: "";
+    pointer-events: none;
+  }
+
   .tab-open {
     display: flex;
     flex: 1;
@@ -208,8 +257,7 @@
   }
 
   .browse-tab-topbar .tab-open {
-    gap: 7px;
-    padding-inline-start: 8px;
+    gap: 8px;
   }
 
   /* The ring sits inside the row: outside it, it would collide with the
@@ -235,6 +283,15 @@
 
   .tab-label:dir(rtl) {
     mask-image: var(--mask-fade-end-rtl);
+  }
+
+  .browse-tab-topbar .tab-label {
+    transition: none;
+  }
+
+  /* Native verifies the exact title text before it reveals the page. */
+  .tab-label[data-empty]:empty::before {
+    content: attr(data-empty);
   }
 
   /* While the close control shows, the title dissolves before it rather than
@@ -276,6 +333,11 @@
     color: var(--color-text);
   }
 
+  .browse-tab-topbar .tab-close {
+    border-radius: var(--radius-capsule);
+    color: var(--color-muted);
+  }
+
   :global([data-close-buttons="always"]) .tab-close,
   .tab-close:focus-visible {
     opacity: 1;
@@ -285,7 +347,15 @@
     opacity: 1;
   }
 
+  .browse-tab-topbar .tab-close:hover {
+    color: var(--color-text);
+  }
+
   @media (forced-colors: active) {
+    .browse-tab-topbar[data-selected="true"] {
+      outline-offset: -2px;
+    }
+
     .tab-label {
       mask-image: none;
     }

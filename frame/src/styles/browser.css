@@ -13,6 +13,13 @@
      no offset to leave behind and the page cannot slide off its column. */
   overflow: clip;
 }
+.topbar .internal-stage {
+  padding-inline-start: 0;
+  min-block-size: 0;
+}
+.topbar [data-zephium-new-tab] {
+  min-block-size: 0;
+}
 /* The new tab sits above the sidebar, as a native page does: whatever the
    column lets go of while it changes shape passes beneath it. The sidebar's
    own floating panels still rise above it. Browser pages are left alone: a
@@ -267,11 +274,33 @@
   background: var(--color-fill);
   border-color: var(--color-accent);
 }
+.library-shell[data-library] {
+  --library-gutter: clamp(16px, 4vw, 48px);
+  --library-column: 820px;
+}
+.library-shell[data-library] > .internal-toolbar {
+  block-size: 60px;
+  padding-inline: max(var(--library-gutter), calc((100% - var(--library-column)) / 2));
+  gap: 12px;
+}
+.library-shell[data-library] > .internal-toolbar h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+  color: var(--color-text);
+}
 .library-content {
-  width: 100%;
-  max-width: 920px;
-  margin-inline: auto;
-  padding: 40px clamp(24px, 6vw, 72px);
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline: max(var(--library-gutter), calc((100% - var(--library-column)) / 2));
+  padding-block: 4px 32px;
+}
+.library-content > p {
+  margin-block: 0 16px;
+  font-size: var(--text-body);
+  color: var(--color-muted);
 }
 @container (max-width: 450px) {
   .settings-page .ui-settings-row {

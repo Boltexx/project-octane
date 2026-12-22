@@ -59,7 +59,7 @@
     display: flex;
     flex: 0 1 auto;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     min-width: 0;
     height: 32px;
   }
@@ -68,11 +68,13 @@
     display: flex;
     flex: 0 1 auto;
     align-items: center;
-    gap: 5px;
+    gap: 2px;
     min-width: 0;
     height: 32px;
     margin: 0;
-    padding: 0;
+
+    /* Reserve the active tab's flared feet inside the scrolling clip. */
+    padding: 0 8px;
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scrollbar-width: none;
@@ -90,15 +92,18 @@
     height: 28px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-inset);
+    border-radius: var(--radius-capsule);
     background: transparent;
     color: var(--color-label-secondary);
     place-items: center;
     cursor: default;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
   }
 
   .chrome-new-tab:hover {
-    background: var(--row-hover);
+    background: var(--color-fill-hover);
     color: var(--color-text);
   }
 

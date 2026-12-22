@@ -3,5 +3,5 @@
 </script>
 
 <TopChrome>
-  {#snippet footer()}<button type="button">Work</button>{/snippet}
+  {#snippet footer()}{/snippet}
 </TopChrome>

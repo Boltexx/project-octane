@@ -129,7 +129,8 @@ test("defaults do no image work, and every figure and wordmark updates live and 
   await expect.poll(() => ntp.container.querySelectorAll(".figure").length).toBe(3);
   expect(ntp.container.querySelector(".mark")).not.toBeNull();
   expect(native.media).not.toHaveBeenCalled();
-  expect(ntp.container.querySelector("img")).toBeNull();
+  expect(ntp.container.querySelector(".mark img")?.getAttribute("src")).toBe("/edenium-icon.png");
+  expect(ntp.container.querySelector<HTMLImageElement>(".page img")).toBeNull();
   const settingsSwitch = (name: string) => settings.getByRole("switch", { name, exact: true });
   await settingsSwitch("Wordmark").click();
   await expect.poll(() => ntp.container.querySelector(".mark")).toBeNull();
@@ -162,7 +163,9 @@ test("a custom background uses one sized local image, no sky decode or frost, an
   await preferences.init();
   const ntp = await tab();
   const settings = await settingsScreen();
-  await expect.poll(() => ntp.container.querySelector("img")?.naturalWidth ?? 0).toBeGreaterThan(0);
+  await expect
+    .poll(() => ntp.container.querySelector<HTMLImageElement>(".page img")?.naturalWidth ?? 0)
+    .toBeGreaterThan(0);
   expect(native.decode).not.toHaveBeenCalled();
   expect(native.media).toHaveBeenCalledTimes(1);
   expect(native.media.mock.calls[0]).toEqual([native.profile, digest, 1600]);
@@ -170,12 +173,12 @@ test("a custom background uses one sized local image, no sky decode or frost, an
   expect(
     ntp.container.querySelector<HTMLElement>(".newtab")!.style.getPropertyValue("--sky-frost"),
   ).toBe("");
-  const image = ntp.container.querySelector("img")!;
+  const image = ntp.container.querySelector<HTMLImageElement>(".page img")!;
   expect(getComputedStyle(image).objectFit).toBe("cover");
   expect(image.decoding).toBe("async");
   await settings.getByRole("switch", { name: "Dim", exact: true }).click();
   await expect.poll(() => ntp.container.querySelector(".dim")).not.toBeNull();
-  expect(ntp.container.querySelector("img")).toBe(image);
+  expect(ntp.container.querySelector<HTMLImageElement>(".page img")).toBe(image);
   expect(native.media).toHaveBeenCalledTimes(1);
   await settings.getByRole("button", { name: "Reset to default", exact: true }).click();
   await expect.poll(() => ntp.container.querySelector(".sky")).not.toBeNull();
@@ -225,7 +228,7 @@ test("a missing or broken image silently restores the sky, including its materia
   await expect.poll(() => ntp.container.querySelector(".sky")).not.toBeNull();
   expect(newTabImage()).toBeNull();
   expect(ntp.container.querySelector("[role=alert]")).toBeNull();
-  expect(ntp.container.querySelector("img")).toBeNull();
+  expect(ntp.container.querySelector<HTMLImageElement>(".page img")).toBeNull();
   expect(native.decode).toHaveBeenCalled();
 });
 

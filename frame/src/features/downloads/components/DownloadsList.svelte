@@ -360,6 +360,13 @@
     color: var(--color-faint);
   }
 
+  :global(.library-content) .filter {
+    min-block-size: 36px;
+    padding-inline: 16px;
+    border-radius: var(--radius-capsule);
+    font-size: var(--text-body);
+  }
+
   .no-matches {
     margin: 0;
     padding: 10px 8px;
@@ -423,6 +430,22 @@
     color: inherit;
     font: inherit;
     text-align: start;
+  }
+
+  :global(.library-content) .day {
+    min-block-size: 36px;
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  :global(.library-content) h3 {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  :global(.library-content) .body {
+    padding-block: 12px;
+    gap: 14px;
   }
 
   /* With fixes under it the glyph stays beside the name, not mid-block. */
@@ -528,6 +551,8 @@
 
   li:hover .actions,
   li:focus-within .actions,
+  li[data-state="held"] .actions,
+  li[data-state="paused"] .actions,
   li[data-state="receiving"] .actions,
   li[data-state="pending"] .actions {
     opacity: 1;

@@ -63,8 +63,8 @@ test("custom images remove sky light and hidden-card frost, and failure restores
   await expect.poll(() => screen.container.querySelector(".sky-light")).toBeNull();
   expect(sidebar().style.getPropertyValue("--sidebar-frost")).toBe("");
   expect(document.documentElement.dataset.material).toBe("mica");
-  await expect.poll(() => screen.container.querySelector(".newtab img")).not.toBeNull();
-  screen.container.querySelector(".newtab img")!.dispatchEvent(new Event("error"));
+  await expect.poll(() => screen.container.querySelector(".newtab .page img")).not.toBeNull();
+  screen.container.querySelector(".newtab .page img")!.dispatchEvent(new Event("error"));
   await expect.poll(() => screen.container.querySelector(".sky-light")).not.toBeNull();
   expect(sidebar().style.getPropertyValue("--sidebar-frost")).toContain("frost-");
   expect(document.documentElement.dataset.material).toBe("mica");

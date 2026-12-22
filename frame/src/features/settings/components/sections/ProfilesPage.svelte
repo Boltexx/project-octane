@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Add01Icon } from "@hugeicons/core-free-icons";
+  import { Add01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
   import type { ProfileEntryView } from "$shared/ipc/bindings";
   import { drawn, profiles } from "$domain/profiles";
   import { takeNewRequest } from "$session/profile-sheet.svelte";
@@ -54,30 +54,34 @@
   <ul class="list">
     {#each list as profile (profile.id)}
       {@const here = profile.id === currentId}
-      <li class="row" data-current={here || undefined}>
+      <li class="row" aria-current={here || undefined}>
         <ProfileAvatar view={drawn(profile)} size={40} />
         <div class="copy">
-          <strong>{profile.name}</strong>
+          <strong title={profile.name}>{profile.name}</strong>
           <small
             >{profile.kind === "default"
               ? m.profiles_kind_default()
-              : m.profiles_kind_named()}{#if failed === profile.id}<span
-                class="failed"
-                role="alert"
-              >
-                · {m.profiles_failed()}</span
-              >{/if}</small
+              : m.profiles_kind_named()}</small
           >
+          {#if failed === profile.id}
+            <small class="failed" role="alert">{m.profiles_failed()}</small>
+          {/if}
         </div>
         <div class="actions">
-          {#if here}<span class="here">{m.profiles_this_window()}</span>
-          {:else}<Button
+          {#if here}
+            <span class="here">
+              <Icon icon={Tick02Icon} size={15} strokeWidth={2.25} />
+              {m.profiles_this_window()}
+            </span>
+          {:else}
+            <Button
               size="compact"
               pending={switching === profile.id}
               disabled={!!switching}
               aria-label={m.profiles_switch_label({ name: profile.name })}
               onclick={() => void switchTo(profile)}>{m.profiles_switch()}</Button
-            >{/if}
+            >
+          {/if}
           <Button
             size="compact"
             variant="ghost"
@@ -107,7 +111,8 @@
 
 <style>
   .profiles {
-    margin-block-end: 34px;
+    container-type: inline-size;
+    margin-block-end: 32px;
   }
 
   .list {
@@ -123,39 +128,40 @@
   .row,
   .add {
     position: relative;
-    display: flex;
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 14px;
+    gap: 8px 12px;
     box-sizing: border-box;
-    min-block-size: 68px;
-    padding: 12px 14px 12px 16px;
+    min-block-size: 72px;
+    padding-block: 12px;
+    padding-inline: 16px;
+  }
+
+  .row[aria-current="true"] {
+    background: color-mix(in srgb, var(--color-accent) 6%, transparent);
   }
 
   li + li > .add::before,
   li + .row::before {
     position: absolute;
-    top: 0;
+    inset-block-start: 0;
     block-size: 1px;
     background: var(--color-border);
     content: "";
-    inset-inline: 70px 0;
+    inset-inline: 16px;
   }
 
   .copy {
     display: grid;
-    flex: 1;
     gap: 2px;
     min-inline-size: 0;
   }
 
-  strong,
-  small {
+  strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  strong {
     color: var(--color-text);
     font-size: var(--text-page-title);
     font-weight: 500;
@@ -164,6 +170,7 @@
   }
 
   small {
+    overflow-wrap: anywhere;
     color: var(--color-muted);
     font-size: var(--text-label);
     line-height: 1.5;
@@ -175,16 +182,23 @@
 
   .actions {
     display: flex;
-    flex: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
 
   .here {
-    padding-inline: 10px;
-    color: var(--color-label-secondary);
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    padding-inline: 8px;
+    color: var(--color-text);
     font-size: var(--text-label);
-    font-weight: 500;
+    font-weight: 550;
+  }
+
+  .here :global(svg) {
+    color: var(--color-success);
   }
 
   .add {
@@ -195,6 +209,7 @@
     color: var(--color-text);
     font: inherit;
     font-size: var(--text-page-title);
+    font-weight: 500;
     text-align: start;
     transition: background-color var(--motion-fast) var(--ease-out);
   }
@@ -209,17 +224,41 @@
 
   .add-mark {
     display: grid;
-    flex: none;
-    inline-size: 40px;
-    block-size: 28px;
-    color: var(--color-label-secondary);
+    justify-self: center;
+    inline-size: 32px;
+    block-size: 32px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
     place-items: center;
   }
 
   .note {
-    margin: 10px 16px 0;
+    margin-block: 12px 0;
+    margin-inline: 16px;
     color: var(--color-muted);
     font-size: var(--text-label);
     line-height: 1.5;
+  }
+
+  @container (max-width: 430px) {
+    .row {
+      grid-template-columns: 40px minmax(0, 1fr);
+    }
+
+    .actions {
+      grid-column: 2;
+    }
+
+    .here {
+      padding-inline: 0;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .row[aria-current="true"] {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
   }
 </style>

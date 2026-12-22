@@ -92,6 +92,21 @@ controls visible beyond the old 400-pixel boundary. Bitwarden should retain
 its original width. With a connected test account also check the locations
 list, search, connection panel and settings at 100%, 125% and 150% scaling.
 
+### Windows regression run on 2026-12-22
+
+The 1.2.1 baseline (revision `a7a8e31`) passed the isolated checks above
+with WebView2 159.0.4402.72. No personal profiles or provider accounts were used.
+
+| Check | Observation |
+| --- | --- |
+| Surfshark 5.6.0 at 100% | The first 800 × 600 viewport had an 800 px document and no horizontal overflow. The rightmost measured control ended at 776 px. |
+| Bitwarden 2026.11.2 at 100% | The 400 × 600 viewport stayed unchanged, with the rightmost measured control ending at 396 px. |
+| Targeting | A synthetic fill reached the tab that opened the popup. The other tab and second profile were unchanged. |
+| Routing | All 12 HTTP and four CONNECT observations matched the two local routes, including restart and independent disconnect checks. |
+
+These results cover the extension host. Live exit countries, an unlocked vault
+and the connected Surfshark interface at higher display scales remain unverified.
+
 ### Surfshark and Bitwarden in two profiles
 
 In **Octane Browser Extensions QA**, create two regular profiles. Use disposable

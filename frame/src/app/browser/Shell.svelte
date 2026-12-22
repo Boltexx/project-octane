@@ -7,7 +7,7 @@
   import { newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
-  import { loadClearSiteData, loadSettings } from "$features/settings";
+  import { loadClearSiteData, loadSettings, loadSettingsNavigation } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
@@ -41,7 +41,6 @@
   import { loadToolSlot } from "$features/tools";
   import * as toolHost from "$session/tools.svelte";
   import * as notices from "$session/notice.svelte";
-  import { SettingsNavigation } from "$features/settings";
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
@@ -479,8 +478,13 @@
                   {m.essential_move_failed()}
                 </p>{/if}
             {/snippet}
-          </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
-        />{/snippet}{#snippet toolPanel(kind)}<LazyView
+          </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<LazyView
+          loader={loadSettingsNavigation}
+          loadingLabel={m.surface_loading()}
+          failureLabel={m.surface_render_failed()}
+          retryLabel={m.surface_retry()}
+          >{#snippet children(Navigation)}<Navigation />{/snippet}</LazyView
+        >{/snippet}{#snippet toolPanel(kind)}<LazyView
           loader={loadToolSlot}
           loadingLabel={m.surface_loading()}
           failureLabel={m.surface_render_failed()}
@@ -544,7 +548,7 @@
       page and the new tab never changes the window's shape. The inline start
       inset matches the core layout gap between chrome and content.
     -->
-      <main class="min-w-0 flex-1 ps-2" data-zephium-new-tab>
+      <main class="min-w-0 flex-1" class:ps-2={!topbar} data-zephium-new-tab>
         <!-- New Tab paints its own ground, so its dock can open onto the frame. -->
         <div class="content-pane h-full w-full overflow-hidden" data-ground="own">
           <LazyView
@@ -553,8 +557,9 @@
             failureLabel={m.surface_render_failed()}
             retryLabel={m.surface_retry()}
             >{#snippet children(NewTab)}<NewTab
+                {topbar}
                 oncustomize={openSettings}
-                onaccount={openAccount}
+                onaccount={topbar ? undefined : openAccount}
                 ontasks={() => void browserPage.open("tasks")}
                 ontime={() => void browserPage.open("time")}
                 >{#snippet search()}{#key tabs.activeId()}<LazyView
@@ -586,7 +591,7 @@
                   loadingLabel={m.surface_loading()}
                   failureLabel={m.surface_render_failed()}
                   retryLabel={m.surface_retry()}
-                  >{#snippet children(View)}<View />{/snippet}</LazyView
+                  >{#snippet children(View)}<View {topbar} />{/snippet}</LazyView
                 >
               {:else if browserPage.currentPage() === "extensions"}
                 <LazyView

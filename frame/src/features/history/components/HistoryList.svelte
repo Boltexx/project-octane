@@ -230,8 +230,24 @@
   }
 
   .count {
-    font-weight: 400;
-    color: var(--color-faint);
+    padding-inline: 7px;
+    background: var(--color-fill);
+    border-radius: var(--radius-capsule);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+
+  .scroller[data-density="page"] .day {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-text);
+    border-block-end: 1px solid var(--color-border);
+  }
+
+  .scroller:focus-visible .selected {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -2px;
   }
 
   /* A table, not a row of floated parts: the host, the time and the delete

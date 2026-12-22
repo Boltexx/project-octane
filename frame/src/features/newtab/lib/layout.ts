@@ -15,6 +15,8 @@ export type Layout = {
   horizon: number;
   /** The name, the sky's one large figure. */
   mark: Box;
+  /** The toolbar layout puts search below the brand. Sidebar windows retain their notch. */
+  field: Box;
   /** Where the line with the time and the date stands under the name, or
    *  null without a clock. */
   when: number | null;
@@ -39,13 +41,14 @@ export function layout(
     controls,
     clock,
     wordmark = true,
-  }: { controls: readonly number[]; clock: boolean; wordmark?: boolean },
+    topbar = false,
+  }: { controls: readonly number[]; clock: boolean; wordmark?: boolean; topbar?: boolean },
 ): Layout {
   // Both top corners stay clear of the notch's flare for the controls in
   // one of them, so the field stays in the middle however wide they are.
   const reach = controls.reduce((sum, w) => sum + w + CONTROL.gap, CONTROL.inset - CONTROL.gap);
   const corner = Math.max(CORNER, reach + CORNER - TWO_ROUND);
-  const notch = { ...NOTCH, width: Math.min(NOTCH.width, width - 2 * corner) };
+  const notch = { ...NOTCH, width: topbar ? 0 : Math.min(NOTCH.width, width - 2 * corner) };
 
   const buttonY = Math.round((NOTCH.height - CONTROL.size) / 2);
   let right = width - CONTROL.inset;
@@ -57,6 +60,28 @@ export function layout(
       return box;
     })
     .toReversed();
+
+  if (topbar) {
+    // Keep room for the greeting above the mark and shortcuts below the
+    // field even at the minimum Windows size. No layout depends on the query.
+    const compact = height < 490;
+    const markW = Math.min(380, Math.max(0, width - 48));
+    const markH = wordmark ? (compact ? 42 : 62) : 0;
+    const clockH = clock ? WHEN.height + (wordmark ? 12 : 0) : 0;
+    const heading = markH + clockH;
+    const gap = heading ? (compact ? 14 : 26) : 0;
+    const fieldW = Math.max(0, Math.min(620, width - 64));
+    const fieldY = Math.max(48 + heading + gap, Math.round(height * 0.43 + heading / 4) - 25);
+    const y = fieldY - gap - heading;
+    return {
+      notch,
+      controls: buttons,
+      horizon: Math.round(height * 0.77),
+      mark: { x: Math.round((width - markW) / 2), y, w: markW, h: markH },
+      field: { x: Math.round((width - fieldW) / 2), y: fieldY, w: fieldW, h: 52 },
+      when: clock ? y + heading - WHEN.height : null,
+    };
+  }
 
   // The sky takes the top of the page. The name stands low in the open sky,
   // where the clouds draw back toward the horizon, and the time and the
@@ -72,6 +97,7 @@ export function layout(
 
   return {
     notch,
+    field: { x: (width - notch.width) / 2, y: 0, w: Math.max(0, notch.width), h: notch.height },
     controls: buttons,
     horizon,
     mark,

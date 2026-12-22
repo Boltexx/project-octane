@@ -8,6 +8,7 @@ import ProfilesPage from "../components/sections/ProfilesPage.svelte";
 
 const native = vi.hoisted(() => ({
   create: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  switchTo: vi.fn(async () => ({ accepted: false, operation_id: null })),
 }));
 const roster: ProfilesView = {
   current: "01J00000000000000000000001",
@@ -19,6 +20,12 @@ const roster: ProfilesView = {
       kind: "default",
       avatar: { style: "initials", color: 1, symbol: 0, revision: 0 },
     },
+    {
+      id: "01J00000000000000000000002",
+      name: "Travel and international projects",
+      kind: "named",
+      avatar: { style: "initials", color: 2, symbol: 0, revision: 0 },
+    },
   ],
 };
 vi.mock("$shared/ipc/bindings", async () => {
@@ -26,7 +33,28 @@ vi.mock("$shared/ipc/bindings", async () => {
   return mockBindings({
     profilesGet: async () => ({ status: "ok" as const, data: roster }),
     profilesCreate: native.create,
+    profilesSwitch: native.switchTo,
   });
+});
+
+test("a narrow profile list keeps the active profile and a failed switch visible", async () => {
+  await page.viewport(300, 540);
+  const screen = await render(ProfilesPage);
+  const target = screen.getByRole("button", {
+    name: "Switch this window to Travel and international projects",
+  });
+  await expect.element(target).toBeVisible();
+  const active = screen.container.querySelectorAll('li[aria-current="true"]');
+  expect(active).toHaveLength(1);
+  expect(active[0]?.textContent).toContain("Personal");
+  await target.click();
+  expect(native.switchTo).toHaveBeenCalledExactlyOnceWith(roster.profiles[1]!.id);
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(screen.container.querySelector('li[aria-current="true"]')).toBe(active[0]);
+  for (const row of screen.container.querySelectorAll("li")) {
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+  }
+  await screen.unmount();
 });
 
 test("New Profile from the sidebar creates and switches; from the list it only creates", async () => {

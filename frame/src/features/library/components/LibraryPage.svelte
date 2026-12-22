@@ -15,13 +15,11 @@
       icon={ArrowLeft02Icon}
       label={m.settings_back()}
       onclick={() => void browser.close()}
-    /><span>{m.browser_downloads_title()}</span>
+    />
+    <h1>{m.browser_downloads_title()}</h1>
   </header>
   <div class="library-content">
-    <header class="settings-page-heading">
-      <h1>{m.browser_downloads_title()}</h1>
-      <p>{m.browser_downloads_description()}</p>
-    </header>
+    <p>{m.browser_downloads_description()}</p>
     {#if tabs.profile()?.id}{#key tabs.profile()?.id}<LazyView
           loader={loadDownloadsList}
           loadingLabel={m.download_loading()}

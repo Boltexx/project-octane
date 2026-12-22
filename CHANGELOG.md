@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0-beta.1 - Desktop interface preview
+
+- Updated horizontal tabs, the address field and browser controls. Blank tabs now have a visible title.
+- Centered search on the new tab page. Added shortcuts to history, downloads, available extensions and profiles in regular windows.
+- Added settings navigation to the horizontal layout, with profile switching feedback and a way back to browsing.
+- Load the settings navigation and search catalog on demand. Removed unused Zephium account, Work and model setup views.
+- Aligned history and downloads and made long download lists scroll within the window.
+- Kept the existing application identity and profile storage.
+
 ## 1.2.1 – Surfshark popup on Windows
 
 - Open Surfshark with enough room for its 800-pixel layout before it measures the window. Keep the 400-pixel starting width for Bitwarden and other extensions. The popup still follows content size and screen limits.

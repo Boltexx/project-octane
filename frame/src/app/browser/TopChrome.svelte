@@ -6,6 +6,7 @@
     BookmarkAdd02Icon,
     Download01Icon,
     EllipsisIcon,
+    IncognitoIcon,
     PuzzleIcon,
     Refresh01Icon,
     Shield01Icon,
@@ -22,7 +23,6 @@
   import { toggleSiteProtection } from "$features/blocker";
   import { surface } from "$domain/surface";
   import { tabs } from "$domain/tabs";
-  import * as toolHost from "$session/tools.svelte";
   import { commands } from "$shared/ipc/bindings";
   import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
@@ -62,6 +62,10 @@
     void commands.runCommand("bookmark.add").catch(() => {});
   }
 
+  function openDownloads() {
+    void surface.open("downloads");
+  }
+
   function anchor(event: MouseEvent): DOMRect {
     return (event.currentTarget as HTMLElement).getBoundingClientRect();
   }
@@ -76,7 +80,7 @@
   <div
     class="chrome-tabs-row"
     data-tauri-drag-region
-    style:padding-inline-start={lights ? "var(--traffic-light-inset)" : "8px"}
+    style:padding-inline-start={lights ? "var(--traffic-light-inset)" : "0px"}
     style:padding-inline-end={IS_WINDOWS ? "138px" : "8px"}
   >
     <TabStrip onSelect={tabs.activate} />
@@ -87,9 +91,9 @@
       <IconButton
         icon={ArrowLeft02Icon}
         label={m.ui_back()}
-        shape="rounded"
-        buttonSize={28}
-        size={16}
+        shape="circle"
+        buttonSize={30}
+        size={17}
         disabled={active?.can_go_back !== true}
         onclick={tabs.backActive}
         onmenu={(rect) => openHistory(false, rect)}
@@ -97,9 +101,9 @@
       <IconButton
         icon={ArrowRight02Icon}
         label={m.ui_forward()}
-        shape="rounded"
-        buttonSize={28}
-        size={16}
+        shape="circle"
+        buttonSize={30}
+        size={17}
         disabled={active?.can_go_forward !== true}
         onclick={tabs.forwardActive}
         onmenu={(rect) => openHistory(true, rect)}
@@ -107,21 +111,22 @@
       <IconButton
         icon={Refresh01Icon}
         label={m.ui_reload()}
-        shape="rounded"
-        buttonSize={28}
-        size={16}
+        shape="circle"
+        buttonSize={30}
+        size={17}
         disabled={active === undefined}
         onclick={tabs.reloadActive}
       />
     </div>
 
     <div class="chrome-address">
-      <AddressField />
+      <AddressField topbar />
     </div>
 
     <IconButton
       icon={Shield01Icon}
       label={m.site_info_blocking()}
+      shape="circle"
       buttonSize={30}
       active={protection.applied_enabled === true && site?.paused === false}
       disabled={!isPage || !site?.ready || site.busy || protection.applied_enabled !== true}
@@ -140,6 +145,7 @@
         <IconButton
           icon={PuzzleIcon}
           label={m.webext_manage()}
+          shape="circle"
           buttonSize={30}
           onclick={() => void surface.open("extensions")}
         />
@@ -149,6 +155,7 @@
     {#if !privateProfile}<IconButton
         icon={BookmarkAdd02Icon}
         label={m.bookmarks_add_page()}
+        shape="circle"
         buttonSize={30}
         disabled={!isPage}
         onclick={addBookmark}
@@ -157,12 +164,14 @@
     <IconButton
       icon={Download01Icon}
       label={m.browser_downloads_title()}
+      shape="circle"
       buttonSize={30}
-      onclick={() => toolHost.open("downloads")}
+      onclick={openDownloads}
     />
 
     <IconButton
       icon={EllipsisIcon}
+      shape="circle"
       label={m.browser_menu_profile({
         profile: profile?.name ?? m.browse_profile_settings(),
       })}
@@ -174,15 +183,16 @@
     <button
       type="button"
       class="profile-switcher"
-      title={m.profiles_list_label()}
+      class:private-profile={privateProfile}
+      title={profile?.name ?? m.profiles_list_label()}
       aria-label={profile
         ? `${m.profiles_list_label()} · ${profile.name}`
         : m.profiles_list_label()}
       aria-haspopup="menu"
       onclick={(event) => openProfileMenu(anchor(event))}
     >
-      <Icon icon={UserCircleIcon} size={17} />
-      <span>{profile?.name ?? m.browse_profile_settings()}</span>
+      <Icon icon={privateProfile ? IncognitoIcon : UserCircleIcon} size={18} />
+      <span class="profile-name">{profile?.name ?? m.browse_profile_settings()}</span>
     </button>
   </div>
 
@@ -191,11 +201,7 @@
     {#if !privateProfile}<BookmarksBar profile={profile?.id ?? null} />{/if}
     {#if !IS_MAC && !IS_WINDOWS}<WindowControls />{/if}
   </div>
-  {#if profile?.id}<DownloadStatus
-      profile={profile.id}
-      onopen={() => toolHost.open("downloads")}
-      chrome
-    />{/if}
+  {#if profile?.id}<DownloadStatus profile={profile.id} onopen={openDownloads} chrome />{/if}
 </header>
 
 <style>
@@ -203,15 +209,14 @@
     position: relative;
     display: grid;
     flex: none;
-    grid-template-rows: 32px 40px 32px auto;
-    gap: 4px;
+    grid-template-rows: 32px 44px 36px auto;
     box-sizing: border-box;
     width: 100%;
     min-height: 112px;
     min-width: 0;
     overflow: visible;
-    border-radius: var(--content-radius);
-    background: var(--color-chrome);
+    border-radius: 0 0 var(--radius-row) var(--radius-row);
+    background: var(--color-surface);
     color: var(--color-text);
   }
 
@@ -219,21 +224,22 @@
     display: flex;
     align-items: center;
     min-width: 0;
+    background: var(--color-chrome);
   }
 
   .chrome-toolbar {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
-    padding-inline: 4px;
+    padding-inline: 6px 8px;
   }
 
   .chrome-navigation {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 1px;
+    gap: 2px;
   }
 
   .chrome-address {
@@ -242,6 +248,7 @@
     align-items: center;
     min-width: 0;
     height: 40px;
+    margin-inline: 4px;
   }
 
   .extension-controls {
@@ -256,27 +263,42 @@
     flex: 0 1 auto;
     align-items: center;
     gap: 6px;
-    min-inline-size: 34px;
-    max-inline-size: 156px;
+    min-inline-size: 30px;
+    max-inline-size: min(16vw, 156px);
     block-size: 30px;
-    padding-inline: 8px;
+    margin-inline-start: 4px;
+    padding-inline: 6px 11px;
     border: 0;
-    border-radius: var(--radius-inset);
-    background: var(--color-fill);
+    border-radius: var(--radius-capsule);
+    background: color-mix(in srgb, var(--color-accent) 9%, transparent);
     color: var(--color-text);
     font: inherit;
     font-size: var(--text-label);
+    font-weight: 500;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+
+  .private-profile {
+    background: var(--color-soft-lilac-wash);
   }
 
   .profile-switcher:hover {
-    background: var(--row-hover);
+    background: var(--color-fill-active);
+  }
+
+  .profile-switcher:active {
+    background: var(--color-fill-pressed);
+  }
+
+  .profile-switcher:focus-visible {
+    outline-offset: 0;
   }
 
   .profile-switcher :global(svg) {
     flex: none;
   }
 
-  .profile-switcher span {
+  .profile-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -286,7 +308,7 @@
     width: 30px;
     height: 30px;
     margin: 0;
-    border-radius: var(--radius-inset);
+    border-radius: var(--radius-capsule);
     background: transparent;
     color: var(--color-label-secondary);
   }
@@ -310,11 +332,6 @@
     padding-block-end: 0;
   }
 
-  :global(.chrome-address .address-field) {
-    height: 34px;
-    border-radius: var(--radius-capsule);
-  }
-
   :global(.chrome-footer .modes) {
     flex: none;
     width: min(220px, 45%);
@@ -323,6 +340,28 @@
   :global(.chrome-footer .private-rail) {
     flex-direction: row;
     gap: 6px;
+  }
+
+  @media (width <= 720px) {
+    .chrome-toolbar {
+      gap: 2px;
+      padding-inline: 4px;
+    }
+
+    .chrome-address {
+      margin-inline: 0;
+    }
+
+    .profile-switcher {
+      flex: none;
+      justify-content: center;
+      margin-inline-start: 0;
+      padding-inline: 6px;
+    }
+
+    .profile-name {
+      display: none;
+    }
   }
 
   @media (forced-colors: active) {

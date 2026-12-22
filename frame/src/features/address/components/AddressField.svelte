@@ -6,6 +6,7 @@
     ArrowDown01Icon,
     ArrowUp01Icon,
     Cancel01Icon,
+    Globe02Icon,
     Search01Icon,
   } from "@hugeicons/core-free-icons";
   import { settle } from "$domain/operations";
@@ -32,9 +33,11 @@
 
   let {
     compact = false,
+    topbar = false,
     trailing,
   }: {
     compact?: boolean;
+    topbar?: boolean;
     /** Controls that act on the page, at the far end of the field. Told which
      *  page it is, or null where there is no site to describe. */
     trailing?: Snippet<[SitePage | null]>;
@@ -99,7 +102,8 @@
     removing = false;
   });
   $effect(() => {
-    if (compact || listedInstalled === null || !webext.isRemovalAsked(listedInstalled.id)) return;
+    if (compact || topbar || listedInstalled === null || !webext.isRemovalAsked(listedInstalled.id))
+      return;
     removing = true;
     webext.settleRemovalAsk();
   });
@@ -302,11 +306,28 @@
   <div
     class:sr-only={compact}
     class:flex={!compact}
+    class:topbar-field={topbar}
     bind:clientWidth={fieldWidth}
     style:--address-width={fieldWidth ? `${fieldWidth}px` : undefined}
     class:shadow-[inset_0_0_0_1px_var(--color-danger)]={failed}
     class="address-field h-[34px] items-center gap-2 rounded-row bg-address ps-2.5 pe-1 shadow-[var(--shadow-tile)] transition-[background-color,box-shadow] duration-[var(--motion-fast)] ease-[var(--ease-out)] [--address-centering:20px] focus-within:bg-address-hover focus-within:shadow-[var(--shadow-field-focus)] hover:bg-address-hover"
   >
+    {#if topbar && !finding}
+      {#if !editing && sitePage?.warning}
+        <span
+          class="address-warning"
+          role="img"
+          aria-label={sitePage.warning}
+          title={sitePage.warning}
+        >
+          <Icon icon={Alert02Icon} size={16} />
+        </span>
+      {:else}
+        <span class="address-glyph" aria-hidden="true">
+          <Icon icon={editing || !sitePage ? Search01Icon : Globe02Icon} size={16} />
+        </span>
+      {/if}
+    {/if}
     {#if !compact && activeCapture && !editing}
       <CaptureControl
         site={activeUrl}
@@ -319,11 +340,9 @@
     {/if}
 
     <!--
-      Resting, the text centres on the field rather than on the input. The
-      trailing tray takes 26px and the field's own gutters differ by 6px, so
-      the input's centre sits 10px left of the field's; padding twice that on
-      the leading edge puts it back. Editing drops the padding and returns to
-      the start, where a long URL has to begin.
+      The horizontal field keeps the host beside its leading glyph. In the
+      sidebar the 26px tray and 6px gutter difference shift the input centre
+      10px left, so 20px of leading padding centres the host until editing.
     -->
     <span class="address-clip">
       <!-- Stays mounted and correct while find borrows the field: native
@@ -358,9 +377,9 @@
         aria-describedby={failed ? "address-error" : undefined}
         onfocus={beginEditing}
         onblur={endEditing}
-        style:text-align={editing ? "start" : "center"}
+        style:text-align={editing ? "start" : topbar ? "end" : "center"}
         style:direction={editing ? null : "rtl"}
-        style:padding-left={editing ? "0" : "var(--address-centering)"}
+        style:padding-left={editing || topbar ? "0" : "var(--address-centering)"}
         class="min-w-0 flex-1 bg-transparent text-[13.5px] text-ellipsis text-label-secondary outline-none placeholder:text-faint focus:text-text"
       />
       {#if finding}
@@ -419,7 +438,8 @@
       {#if trailing}{@render trailing(sitePage)}{/if}
     {/if}
   </div>
-  {#if !compact && listedInstalled}
+  <!-- The horizontal toolbar already hosts StoreInstallRail next to extensions. -->
+  {#if !compact && !topbar && listedInstalled}
     {#if removing}
       <div
         class="store-remove"
@@ -447,7 +467,7 @@
         onclick={() => (removing = true)}>{m.webext_store_remove()}</Button
       >
     {/if}
-  {:else if !compact && listedId !== null}
+  {:else if !compact && !topbar && listedId !== null}
     <Button
       variant="primary"
       size="compact"
@@ -466,9 +486,11 @@
           ? m.webext_store_installing()
           : m.webext_store_install()}
     </Button>
-    {#if webext.error() !== null && webext.review() === null}
-      <p class="mt-1 text-[11px] leading-4 text-danger" role="alert">{webext.error()}</p>
-    {/if}
+  {/if}
+  {#if !compact && listedId !== null && !listedInstalled && webext.error() !== null && webext.review() === null}
+    <p class:sr-only={topbar} class="mt-1 text-[11px] leading-4 text-danger" role="alert">
+      {webext.error()}
+    </p>
   {/if}
   {#if failed}<p id="address-error" role="alert" class="sr-only">{m.browser_nav_failed()}</p>{/if}
   {#if pageRequest && compact}
@@ -483,6 +505,50 @@
 </form>
 
 <style>
+  .topbar-field {
+    --color-address: var(--color-canvas);
+    --color-address-hover: var(--color-chrome);
+    --shadow-tile: none;
+    --shadow-field-focus: inset 0 0 0 2px var(--color-ring);
+
+    border-radius: var(--radius-capsule);
+    padding-inline: 12px 10px;
+  }
+
+  .topbar-field:focus-within {
+    background: var(--color-surface);
+  }
+
+  .topbar-field:has(input[aria-invalid="true"]) {
+    box-shadow: inset 0 0 0 2px var(--color-danger);
+  }
+
+  .address-warning,
+  .address-glyph {
+    display: grid;
+    flex: none;
+    place-items: center;
+    color: var(--color-muted);
+  }
+
+  .address-warning {
+    color: var(--color-danger);
+  }
+
+  .topbar-field:focus-within .address-glyph {
+    color: var(--color-accent);
+  }
+
+  @media (forced-colors: active) {
+    .topbar-field {
+      outline: 1px solid CanvasText;
+    }
+
+    .topbar-field:focus-within {
+      outline: 2px solid Highlight;
+    }
+  }
+
   .store-remove {
     display: flex;
     align-items: center;

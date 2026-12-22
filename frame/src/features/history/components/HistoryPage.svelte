@@ -70,13 +70,14 @@
   }}
 />
 
-<section class="library-shell">
+<section class="library-shell" data-library="history">
   <header class="internal-toolbar">
     <IconButton
       icon={ArrowLeft02Icon}
       label={m.settings_back()}
       onclick={() => void browser.close()}
-    /><span class="toolbar-current">{m.browser_history_title()}</span>
+    />
+    <h1>{m.browser_history_title()}</h1>
   </header>
 
   <div class="content">
@@ -140,9 +141,6 @@
      rows they act on have to sit on the same two edges, and the list makes its
      column out of the scroller's padding rather than a wrapper. */
   .content {
-    --library-gutter: clamp(16px, 4vw, 48px);
-    --library-column: 820px;
-
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -170,6 +168,9 @@
   .bar :global(.ui-search) {
     flex: 1;
     min-width: 0;
+    border-radius: var(--radius-capsule);
+    min-block-size: 36px;
+    padding-inline: 14px;
   }
 
   .empty {

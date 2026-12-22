@@ -20,7 +20,7 @@
   import { clockFace, clockFormat, dayKey, focusSpan, untilNextMinute } from "../lib/clock";
   import { readSystemClock, systemHour24 } from "../lib/system-clock.svelte";
   import { focus, localDay } from "$domain/time";
-  import { groundPath, notchShape, notchWidth } from "../lib/ground";
+  import { groundPath, notchShape } from "../lib/ground";
   import { layout, type Box } from "../lib/layout";
   import {
     decode,
@@ -33,16 +33,19 @@
     type Scene,
   } from "$shared/sky";
   import NewTabAccount from "./NewTabAccount.svelte";
+  import StartLinks from "./StartLinks.svelte";
 
   let {
     search,
+    topbar = false,
     oncustomize,
     onaccount,
     ontasks,
     ontime,
   }: {
-    /** The field that hangs in the notch. */
+    /** The tab-bound search field. */
     search: Snippet;
+    topbar?: boolean;
     /** Opens this page's settings. */
     oncustomize?: () => void;
     /** Opens the account in Settings, or straight onto buying credits. */
@@ -181,6 +184,7 @@
   let page = $derived(
     layout(width, height, {
       controls,
+      topbar,
       clock: showClock,
       wordmark: showWordmark,
     }),
@@ -234,7 +238,6 @@
   const id = $props.id();
   let ground = $derived(groundPath(width, height, page.notch));
   let lip = $derived(notchShape(width, height, page.notch));
-  let fieldWidth = $derived(notchWidth(width, page.notch));
   // What is due today, overdue included, kept current while the page shows it:
   // read once, then again whenever a task in this profile changes.
   $effect(() => {
@@ -303,6 +306,7 @@
 <section
   bind:this={section}
   class="newtab"
+  class:desktop={topbar}
   class:arriving={useSky && arriving}
   class:entering={useSky && !arriving}
   class:custom={!useSky}
@@ -311,8 +315,8 @@
   aria-label={m.new_tab()}
   style:--sky-frost={useSky ? `url("${FROSTS[scene]}")` : undefined}
   style:--sky-frost-size={`${sky.w}px ${sky.h}px`}
-  style:--sky-frost-x={`${sky.x - (width - fieldWidth) / 2}px`}
-  style:--sky-frost-y={`${sky.y - page.notch.height}px`}
+  style:--sky-frost-x={`${sky.x - page.field.x}px`}
+  style:--sky-frost-y={`${sky.y - page.field.y - page.field.h}px`}
   bind:clientWidth={width}
   bind:clientHeight={height}
 >
@@ -343,7 +347,11 @@
 
   <!-- Light caught along the edge where the page meets the window, fading
        away from it: a strip as tall as the notch, so it is drawn once. -->
-  {#if useSky}<svg class="rim" aria-hidden="true" style:height={`${page.notch.height + 1}px`}>
+  {#if useSky && !topbar}<svg
+      class="rim"
+      aria-hidden="true"
+      style:height={`${page.notch.height + 1}px`}
+    >
       <defs>
         <linearGradient id={`${id}-lip`} x1="0" y1="1" x2="0" y2="0">
           <stop offset="0" class="lip" />
@@ -357,22 +365,30 @@
   <!-- Octane Browser's own symbol and wordmark, composed within the same sky layout. -->
   {#if showWordmark}<div class="mark" role="img" aria-label="Octane Browser" style={at(page.mark)}>
       <img class="brand-icon" src="/edenium-icon.png" alt="" />
-      <span class="brand-wordmark">OCTANE BROWSER</span>
+      <span class="brand-wordmark">{topbar ? "Octane" : "OCTANE BROWSER"}</span>
     </div>
   {/if}
 
   <!-- The band the field hangs in is the window's title bar: beside the
        field, it moves the window. -->
-  <div
-    class="drag"
-    data-tauri-drag-region
-    aria-hidden="true"
-    style:height={`${page.notch.height}px`}
-  ></div>
+  {#if !topbar}
+    <div
+      class="drag"
+      data-tauri-drag-region
+      aria-hidden="true"
+      style:height={`${page.notch.height}px`}
+    ></div>
+  {/if}
 
-  <div class="field" style:width={`${fieldWidth}px`} style:height={`${page.notch.height}px`}>
+  <div class="field" style={at(page.field)}>
     {@render search()}
   </div>
+
+  {#if topbar && !incognito && height >= 320}
+    <div class="links" style:top={`${page.field.y + page.field.h + (height < 490 ? 12 : 22)}px`}>
+      <StartLinks />
+    </div>
+  {/if}
 
   {#if showGreeting}
     <p class="greeting" style:bottom={`${height - page.mark.y + 18}px`}>
@@ -600,9 +616,6 @@
   .field {
     position: absolute;
     z-index: 2;
-    inset-block-start: 0;
-    inset-inline: 0;
-    margin-inline: auto;
   }
 
   .greeting,
@@ -726,7 +739,7 @@
     transition: opacity var(--motion-base) var(--ease-out);
   }
 
-  .newtab:has(:global(.dock[data-open="true"])) :is(.mark, .greeting, .when) {
+  .newtab:not(.desktop):has(:global(.dock[data-open="true"])) :is(.mark, .greeting, .when) {
     opacity: 0;
   }
 
@@ -806,6 +819,54 @@
     border-radius: inherit;
     background: var(--color-text);
     transform-origin: left center;
+  }
+
+  .desktop .mark {
+    gap: 14px;
+    text-shadow: 0 2px 18px var(--sky-shadow);
+  }
+
+  .desktop .brand-wordmark {
+    font-size: clamp(42px, 7cqi, 60px);
+    letter-spacing: -0.055em;
+    font-weight: 650;
+  }
+
+  .links {
+    --shortcut-ink: var(--sky-on-ink);
+
+    position: absolute;
+    inset-inline: 16px;
+    display: flex;
+    justify-content: center;
+  }
+
+  .desktop[data-scene="night"] .links {
+    --shortcut-ink: var(--sky-ink);
+  }
+
+  .desktop.custom .links {
+    --shortcut-ink: var(--color-text);
+  }
+
+  .desktop .figure {
+    background: var(--sky-card);
+    color: var(--color-text);
+  }
+
+  .desktop button.figure:hover {
+    background: var(--color-raised);
+  }
+
+  .desktop:has(:global(.dock[data-open="true"])) :is(.links, .figures, .note) {
+    visibility: hidden;
+  }
+
+  .desktop .field {
+    --start-fill: color-mix(in srgb, var(--color-raised) 96%, transparent);
+    --start-shadow: var(--shadow-float);
+    --start-focus: var(--disc-rim);
+    --start-radius: var(--radius-capsule);
   }
 
   .custom .control {

@@ -10,11 +10,14 @@
     type SettingsSection,
   } from "../lib/settings-model";
   import * as state from "../lib/settings-state.svelte";
+  import SettingsNavigation from "./SettingsNavigation.svelte";
   import NewTabPage from "./sections/NewTabPage.svelte";
   import Icon from "$shared/ui/Icon";
   import { ArrowRight01Icon, Search01Icon } from "@hugeicons/core-free-icons";
   import EmptyState from "$shared/ui/EmptyState";
   import Button from "$shared/ui/Button";
+
+  let { topbar = false }: { topbar?: boolean } = $props();
   const loaders = {
     appearance: () => import("./sections/AppearancePage.svelte"),
     general: () => import("./sections/GeneralPage.svelte"),
@@ -84,7 +87,11 @@
   });
 </script>
 
-<section class="settings-shell" aria-label={m.settings_title()}>
+<section class="settings-shell" class:topbar aria-label={m.settings_title()}>
+  {#if topbar}
+    <!-- Vertical tabs already host this navigation in the browser sidebar. -->
+    <div class="settings-menu"><SettingsNavigation /></div>
+  {/if}
   <div class="settings-content scrolls" bind:this={content}>
     <div class="settings-page">
       {#key state.query() ? "search" : current.id}<div class="settings-view">
@@ -112,12 +119,19 @@
                 {#each results as result (result.id)}<button
                     type="button"
                     onclick={() => state.select(result.section as SettingsSection, result.target)}
-                    ><span
-                      ><span class="settings-result-section"
-                        >{offered.find((section) => section.id === result.section)?.title()}</span
-                      ><strong>{result.label()}</strong><small>{result.description()}</small></span
-                    ><Icon icon={ArrowRight01Icon} size={16} /></button
-                  >{/each}
+                  >
+                    <span>
+                      {#if result.target}
+                        <span class="settings-result-section">
+                          {offered.find((section) => section.id === result.section)?.title()}
+                        </span>
+                      {/if}
+                      <strong>{result.label()}</strong>
+                      <small>{result.description()}</small>
+                    </span>
+                    <Icon icon={ArrowRight01Icon} size={16} />
+                  </button>
+                {/each}
               </div>{/if}
           {:else if current.id === "newtab"}<NewTabPage />
           {:else if loader}<LazyView
@@ -131,3 +145,69 @@
     </div>
   </div>
 </section>
+
+<style>
+  .settings-shell.topbar {
+    flex-direction: row;
+  }
+
+  .settings-menu {
+    display: flex;
+    flex: none;
+    inline-size: clamp(204px, 22%, 260px);
+    background: var(--color-chrome);
+    border-inline-end: 1px solid var(--color-border);
+  }
+
+  .settings-shell.topbar > .settings-content {
+    border-radius: 0;
+  }
+
+  .settings-page-heading {
+    margin-block-end: 24px;
+  }
+
+  .settings-page-heading > p {
+    max-inline-size: 68ch;
+    font-size: var(--text-page-body);
+  }
+
+  .settings-results {
+    gap: 0;
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+  }
+
+  .settings-results > button {
+    min-inline-size: 0;
+    padding: 14px 16px;
+    border-radius: 0;
+    outline-offset: -2px;
+    transition: background-color var(--motion-fast) var(--ease-out);
+  }
+
+  .settings-results > button + button {
+    border-block-start: 1px solid var(--color-border);
+  }
+
+  .settings-results > button > span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-result-section {
+    color: var(--color-muted);
+    font-size: var(--text-label);
+  }
+
+  .settings-results strong {
+    font-size: var(--text-page-title);
+  }
+
+  .settings-results small {
+    font-size: var(--text-label);
+    line-height: 1.5;
+  }
+</style>

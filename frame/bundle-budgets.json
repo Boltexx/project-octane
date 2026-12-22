@@ -1,8 +1,8 @@
 {
   "browser-panel": {
     "browser": {
-      "js": 500750,
-      "css": 158902
+      "js": 442303,
+      "css": 162862
     },
     "lazy:app/browser/WorkWorkspace.svelte": {
       "js": 37784,
@@ -192,17 +192,13 @@
       "js": 3187,
       "css": 0
     },
-    "lazy:features/settings/components/sections/WorkPage.svelte": {
-      "js": 14083,
-      "css": 3760
-    },
     "lazy:features/settings/components/Settings.svelte": {
-      "js": 141242,
-      "css": 9138
+      "js": 196583,
+      "css": 12084
     },
-    "lazy:features/settings/components/SettingsIdentity.svelte": {
-      "js": 2318,
-      "css": 611
+    "lazy:features/settings/components/SettingsNavigation.svelte": {
+      "js": 55521,
+      "css": 1547
     },
     "lazy:features/source/components/SourcePage.svelte": {
       "js": 3636,
