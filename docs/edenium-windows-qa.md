@@ -19,6 +19,8 @@ pnpm -C frame test:component OctaneStart TopChrome Shell.component.test.ts Windo
     ProxyRows WindowsProfileProxy SidebarNotice ImportBrowserData AboutPage AboutLinksWindows UpdateCards --testTimeout 30000
 cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
 cargo test --locked -p zephium-desktop --lib
+cargo test --locked -p zephium-app --lib top_bar_keeps_the_window_width
+cargo test --locked -p zephium-desktop --lib platform::windows::caption -- --test-threads=1
 cargo test --locked -p zephium-desktop --lib -- --ignored --test-threads=1 platform::windows
 cargo test --locked -p zephium-app --lib bookmark_manager_preserves
 node --test scripts/qualification/session-cookies.test.mjs
@@ -98,6 +100,7 @@ The component tests use simulated native responses and cannot verify that startu
 | Desktop navigation | Open history with Ctrl+H, downloads with Ctrl+J and bookmarks with Ctrl+Shift+O. Check that Reload and the bookmark button stay disabled. Back returns to the same web tab. |
 | Bookmark management | Create two folders, add a link, edit its title, move it between folders, search, remove and undo. Cancel a nonempty folder deletion. Reopen after restart. Switch profiles while editing and verify that no change crosses profiles. Confirm that private windows cannot open the manager. |
 | Tab controls | Overflow the strip with tabs and check wheel scrolling, keyboard focus, Shift+F10 and visibility of the active tab. Start split selection, cancel with Escape, then repeat and choose a different tab. |
+| Windows caption | At 100%, 125%, 150% and 200% scaling, open a web page with a visible header. Move from the bookmarks bar to the top edge and back, pausing for a second at each end. All three window buttons stay visible and the page header stays at the same height. Repeat with split tabs and a crowded strip. Check Minimize, Restore, Maximize, Snap, F10 and Escape. Enter F11 and video fullscreen, then leave both. Buttons return without pointer movement. Close the test window. |
 | Motion and sizing | Pin several extensions, use a long profile name and check the address field and window controls at minimum size. Enable reduced motion and verify that tabs and shortcuts appear without staggered delays. |
 | Startup and taskbar | Launch `target/release/Octane Browser.exe`, pin it, close and reopen from the pin. The window opens as Octane Browser and the rounded icon stays the same. |
 | Existing profile | Open the updated executable with an existing Edenium profile. Settings, tabs, profile names, history, and bookmarks are still present. |

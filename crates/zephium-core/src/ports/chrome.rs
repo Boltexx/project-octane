@@ -1,8 +1,12 @@
 use crate::geometry::Rect;
+use crate::layout::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChromeFrame {
     pub rect: Rect,
+    /// Also identifies the controls' home on a full-window internal page.
+    pub mode: Mode,
+    /// Whether chrome follows the window width, including above live web content.
     pub fill_width: bool,
     /// The frame belongs to a deliberate change of the window's shape that
     /// the content travels through. A chrome that would narrow keeps its

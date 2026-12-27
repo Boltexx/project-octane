@@ -900,6 +900,7 @@ mod tests {
         });
         let frame = ChromeFrame {
             rect: zephium_core::geometry::Rect::new(8.0, 8.0, 240.0, 700.0),
+            mode: zephium_core::layout::Mode::Sidebar,
             fill_width: false,
             travel: false,
         };

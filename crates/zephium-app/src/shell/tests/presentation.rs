@@ -69,6 +69,60 @@ fn committed_url_projection_precedes_immediate_exact_presentation() {
 }
 
 #[test]
+fn top_bar_keeps_the_window_width_when_a_web_page_replaces_the_new_tab() {
+    let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
+    let queue = CommandQueue::new();
+    shell.self_queue = Some(queue.clone());
+    shell.handle(Command::Bootstrap);
+    while let Some(command) = queue.try_recv() {
+        shell.handle(command);
+    }
+    let new_tab = chrome.last_frame().unwrap();
+    assert_eq!(new_tab.mode, zephium_core::layout::Mode::TopBar);
+    assert!(new_tab.fill_width);
+
+    navigate_and_commit(&mut shell, active_id(&screen), "caption.example");
+    chrome.complete_next(true);
+    let callback = queue.try_recv().expect("verified web page");
+    assert!(matches!(
+        callback,
+        Command::ChromePresentationApplied { .. }
+    ));
+    shell.handle(callback);
+    shell.handle(Command::SetWindowSize(Size::new(1200.0, 900.0)));
+    let frame = chrome.last_frame().unwrap();
+    assert_eq!(frame.mode, new_tab.mode);
+    let page = engine
+        .layout_regions
+        .lock()
+        .unwrap()
+        .last()
+        .copied()
+        .flatten()
+        .unwrap();
+    assert!(
+        page.y >= frame.rect.y + frame.rect.height,
+        "{page:?} {frame:?}"
+    );
+    assert!(frame.rect.height < new_tab.rect.height);
+    assert_eq!(frame.rect.width, new_tab.rect.width);
+    assert!(
+        frame.fill_width,
+        "a page below the tab strip must not acquire a sidebar caption"
+    );
+
+    shell.windows.focused_mut().unwrap().mode = zephium_core::layout::Mode::Sidebar;
+    assert_eq!(shell.relayout(), NativeDispatch::Scheduled);
+    assert_eq!(
+        chrome.last_frame().unwrap().mode,
+        zephium_core::layout::Mode::Sidebar
+    );
+    assert!(!chrome.last_frame().unwrap().fill_width);
+    shell.handle(Command::SetSidebarHidden(true));
+    assert!(!chrome.last_frame().unwrap().fill_width);
+}
+
+#[test]
 fn raw_presentation_waits_for_exact_privileged_chrome_callback() {
     let (mut shell, engine, chrome, screen) = setup_with_async_chrome();
     let queue = CommandQueue::new();

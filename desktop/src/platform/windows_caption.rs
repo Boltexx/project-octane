@@ -1,4 +1,5 @@
-//! A native caption revealed by translating page containers without reflow.
+//! Window controls stay in the horizontal tab strip. Only a sidebar window
+//! with a web page at its top edge can reveal a band over the page.
 //! A cached alpha surface exposes the owner's backdrop material. Native buttons
 //! retain keyboard/accessibility behavior on a separate, nearly transparent
 //! input host.
@@ -17,6 +18,7 @@ use windows::Win32::{
         WindowsAndMessaging::*,
     },
 };
+use zephium_core::{layout, ports::chrome::ChromeFrame};
 const ID: usize = 0x5a434150;
 const HIDE: usize = ID + 1;
 const FADE: usize = ID + 2;
@@ -41,6 +43,51 @@ pub enum Suppression {
     /// The person made the window itself fullscreen.
     Window = 2,
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Placement {
+    /// TopChrome reserves this corner even on a new tab or an internal page.
+    TabStrip,
+    /// A sidebar window displaying an internal page.
+    Corner,
+    /// A web view beside the sidebar, starting at this logical x coordinate.
+    Page(f64),
+}
+
+impl Placement {
+    pub(super) fn for_frame(frame: ChromeFrame, hidden: bool) -> Self {
+        match frame.mode {
+            layout::Mode::TopBar => Self::TabStrip,
+            layout::Mode::Sidebar if frame.fill_width => Self::Corner,
+            layout::Mode::Sidebar => {
+                let edge = if hidden {
+                    layout::hidden_card_edge(frame.rect.width)
+                } else {
+                    frame.rect.width
+                };
+                Self::Page(frame.rect.x + edge)
+            }
+        }
+    }
+
+    fn page_left(self) -> Option<f64> {
+        match self {
+            Self::Page(left) => Some(left),
+            Self::TabStrip | Self::Corner => None,
+        }
+    }
+
+    fn page_offset(self, displacement: i32, scale: f64, opacity: u8) -> (f64, bool) {
+        match self {
+            Self::Page(_) => (
+                f64::from(displacement) / scale,
+                opacity > 0 && opacity < 255,
+            ),
+            Self::TabStrip | Self::Corner => (0.0, false),
+        }
+    }
+}
+
 struct State {
     owner: HWND,
     strip: HWND,
@@ -57,7 +104,7 @@ struct State {
     // Hover is ignored until it leaves, or the caption would return at once
     // under a pointer that has not moved.
     reveal_block: Option<POINT>,
-    page_left: Option<f64>,
+    placement: Placement,
     dark: bool,
     previous_focus: HWND,
     laying_out: bool,
@@ -83,9 +130,12 @@ pub fn install(window: &WebviewWindow) -> bool {
     let Ok(owner) = window.hwnd() else {
         return false;
     };
-    // SAFETY: creation and subclass installation run on Tauri's UI thread.
+    install_on(HWND(owner.0))
+}
+
+fn install_on(owner: HWND) -> bool {
+    // SAFETY: creation and subclass installation run on the owner's UI thread.
     unsafe {
-        let owner = HWND(owner.0);
         let Ok(strip) = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             w!("STATIC"),
@@ -164,7 +214,7 @@ pub fn install(window: &WebviewWindow) -> bool {
             menu_open: false,
             named: None,
             reveal_block: None,
-            page_left: None,
+            placement: Placement::Corner,
             dark: true,
             previous_focus: HWND::default(),
             laying_out: false,
@@ -199,9 +249,6 @@ pub fn install(window: &WebviewWindow) -> bool {
             return false;
         }
         layout(pointer);
-        // A page's WebView2 belongs to another process, so no move over it
-        // reaches this thread; the shared pointer watch reports them.
-        super::pointer::listen(owner, pointer_moved);
         true
     }
 }
@@ -236,32 +283,55 @@ pub fn set_suppressed(window: &WebviewWindow, cause: Suppression, suppressed: bo
     // SAFETY: see `state_of`.
     unsafe {
         if let Some(state) = state_of(window) {
-            let (causes, lifted) =
-                apply_suppression((*state).suppressions, cause as u8, suppressed);
-            (*state).suppressions = causes;
-            (*state).suppressed = causes != 0;
-            layout(state);
-            // A pointer already resting at a page's top asks for the caption
-            // now, not at its next move.
-            if lifted {
-                pointer_moved((*state).owner);
-            }
+            suppress(state, cause, suppressed);
         }
     }
 }
 
-/// The shell's admitted chrome boundary, in logical coordinates. Internal
-/// pages need only the corner controls; web pages get a band over the page.
-pub fn set_page_left(window: &WebviewWindow, page_left: Option<f64>) {
+unsafe fn suppress(state: *mut State, cause: Suppression, suppressed: bool) {
+    let (causes, lifted) = apply_suppression((*state).suppressions, cause as u8, suppressed);
+    (*state).suppressions = causes;
+    (*state).suppressed = causes != 0;
+    layout(state);
+    // Account for a pointer already resting over a sidebar window's page.
+    if lifted && (*state).placement.page_left().is_some() {
+        pointer_moved((*state).owner);
+    }
+}
+
+pub(super) fn set_placement(window: &WebviewWindow, placement: Placement) {
     // SAFETY: see `state_of`.
     unsafe {
         if let Some(state) = state_of(window) {
-            if (*state).page_left != page_left {
-                (*state).page_left = page_left;
-                layout(state);
-            }
+            position(state, placement);
         }
     }
+}
+
+unsafe fn position(p: *mut State, placement: Placement) {
+    let previous = (*p).placement;
+    if previous == placement {
+        return;
+    }
+    (*p).placement = placement;
+    // Only the sidebar reveal needs to observe moves over a separate WebView2.
+    if previous.page_left().is_some() != placement.page_left().is_some() {
+        if placement.page_left().is_some() {
+            super::pointer::listen((*p).owner, pointer_moved);
+        } else {
+            super::pointer::forget((*p).owner, pointer_moved);
+            (*p).near_top = false;
+        }
+    }
+    if previous == Placement::TabStrip || placement == Placement::TabStrip {
+        cancel_reveal(p);
+        let _ = KillTimer(Some((*p).strip), FADE);
+        let _ = KillTimer(Some((*p).strip), HIDE);
+        (*p).expanded = false;
+        (*p).opacity = 0;
+        (*p).reveal_block = None;
+    }
+    layout(p);
 }
 
 /// The appearance the app resolved for the window, which the paint path reads
@@ -430,7 +500,8 @@ unsafe fn layout(p: *mut State) {
     let mut rect = RECT::default();
     let _ = GetClientRect(owner, &mut rect);
     let left = (*p)
-        .page_left
+        .placement
+        .page_left()
         .map(|left| (left * scale).round() as i32)
         .unwrap_or(rect.right - controls_width)
         .clamp(0, (rect.right - controls_width).max(0));
@@ -457,18 +528,18 @@ unsafe fn layout(p: *mut State) {
         cancel_reveal(p);
         let _ = KillTimer(Some((*p).strip), FADE);
         let _ = KillTimer(Some((*p).strip), HIDE);
+    } else if (*p).placement == Placement::TabStrip {
+        // Restore immediately after fullscreen, minimize or a window state
+        // change, even if the pointer never moves.
+        (*p).expanded = true;
+        (*p).opacity = 255;
     }
     let progress = f64::from((*p).opacity) / 255.0;
     let displacement = (height as f64 * progress).round() as i32;
-    zephium_engine::set_window_caption_offset(
-        owner.0 as isize,
-        if (*p).page_left.is_some() {
-            displacement as f64 / scale
-        } else {
-            0.0
-        },
-        (*p).page_left.is_some() && (*p).opacity > 0 && (*p).opacity < 255,
-    );
+    let (offset, moving) = (*p)
+        .placement
+        .page_offset(displacement, scale, (*p).opacity);
+    zephium_engine::set_window_caption_offset(owner.0 as isize, offset, moving);
     let geometry = (origin.x, origin.y, rect.right, left, displacement, dpi);
     if (*p).geometry != Some(geometry) {
         (*p).geometry = Some(geometry);
@@ -632,7 +703,7 @@ unsafe fn prepare_state_change(p: *mut State) {
     let _ = KillTimer(Some((*p).strip), HIDE);
 }
 unsafe fn transition(p: *mut State, expanded: bool) {
-    if (*p).expanded == expanded {
+    if (*p).placement == Placement::TabStrip || (*p).expanded == expanded {
         return;
     }
     (*p).expanded = expanded;
@@ -669,6 +740,11 @@ unsafe fn cancel_reveal(p: *mut State) {
         let _ = KillTimer(Some((*p).strip), REVEAL);
     }
 }
+unsafe fn schedule_hide(p: *mut State) {
+    if (*p).placement != Placement::TabStrip {
+        SetTimer(Some((*p).strip), HIDE, 450, None);
+    }
+}
 fn dragged_beyond(origin: POINT, point: POINT, width: i32, height: i32) -> bool {
     (point.x - origin.x).abs() >= width || (point.y - origin.y).abs() >= height
 }
@@ -695,7 +771,12 @@ unsafe fn pointer_moved_on(p: *mut State) -> bool {
 /// caption out, the pointer where the controls stand, or on Maximize (the
 /// shell's Snap flyout opens from it), hovering brings it without waiting.
 unsafe fn hover_reveal(p: *mut State, hot: HWND) {
-    if (*p).suppressed || (*p).changing_state || (*p).sizing || !pointer_moved_on(p) {
+    if (*p).placement == Placement::TabStrip
+        || (*p).suppressed
+        || (*p).changing_state
+        || (*p).sizing
+        || !pointer_moved_on(p)
+    {
         return;
     }
     if (*p).expanded || hot == (*p).buttons[1] || at_controls(p) {
@@ -713,6 +794,9 @@ unsafe fn in_front(owner: HWND) -> bool {
 /// window's top. The sidebar and Zephium's own pages are left alone: their
 /// controls are there to be used, not reached past.
 unsafe fn near_top(p: *mut State) -> bool {
+    let Some(page_left) = (*p).placement.page_left() else {
+        return false;
+    };
     let owner = (*p).owner;
     if !in_front(owner) {
         return false;
@@ -727,9 +811,6 @@ unsafe fn near_top(p: *mut State) -> bool {
     if !ScreenToClient(owner, &mut at).as_bool() || GetClientRect(owner, &mut client).is_err() {
         return false;
     }
-    let Some(page_left) = (*p).page_left else {
-        return false;
-    };
     let scale = GetDpiForWindow(owner).max(96) as f64 / 96.0;
     let reach = (TOP_REACH * scale).round() as i32;
     at.y >= 0 && at.y < reach && at.x >= (page_left * scale).round() as i32 && at.x < client.right
@@ -756,7 +837,7 @@ fn pointer_moved(owner: HWND) {
             }
         } else if !near && (*p).near_top {
             cancel_reveal(p);
-            SetTimer(Some(strip), HIDE, 450, None);
+            schedule_hide(p);
         }
         (*p).near_top = near;
     }
@@ -836,7 +917,7 @@ unsafe fn show_system_menu(p: *mut State, at: POINT) {
         return;
     }
     (*p).menu_open = false;
-    SetTimer(Some((*p).strip), HIDE, 450, None);
+    schedule_hide(p);
     if command != 0 {
         let _ = PostMessageW(
             Some(owner),
@@ -968,7 +1049,7 @@ unsafe fn pointer_input(
             resume_motion(p);
             let _ = ReleaseCapture();
             let _ = render(p);
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            schedule_hide(p);
             if activate {
                 let index = (*p)
                     .buttons
@@ -992,7 +1073,7 @@ unsafe fn pointer_input(
             if !pressed.0.is_null() {
                 let _ = render(p);
             }
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            schedule_hide(p);
         }
         WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
             if let Some(start) = (*p).drag_start {
@@ -1032,7 +1113,7 @@ unsafe fn pointer_input(
             // Crossing into the neighbouring button ends this window's hover,
             // not the pointer's.
             update_hot(p, button_at_cursor(p));
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            schedule_hide(p);
         }
         _ => {}
     }
@@ -1243,7 +1324,7 @@ unsafe extern "system" fn owner_proc(
     } else if msg == WM_EXITSIZEMOVE {
         (*p).sizing = false;
         resume_motion(p);
-        SetTimer(Some((*p).strip), HIDE, 450, None);
+        schedule_hide(p);
         layout(p);
     }
     if msg == WM_NCHITTEST {
@@ -1274,6 +1355,7 @@ unsafe extern "system" fn owner_proc(
             | WM_STYLECHANGED
             | WM_WINDOWPOSCHANGED
             | WM_PARENTNOTIFY
+            | WM_ENABLE
             | WM_ACTIVATE
             | WM_SHOWWINDOW
     ) {
@@ -1298,6 +1380,14 @@ unsafe extern "system" fn strip_proc(
     data: usize,
 ) -> LRESULT {
     let p = data as *mut State;
+    // A queued timer can outlive KillTimer when the layout changes.
+    if msg == WM_TIMER
+        && (*p).placement == Placement::TabStrip
+        && matches!(w.0, REVEAL | FADE | HIDE)
+    {
+        let _ = KillTimer(Some(hwnd), w.0);
+        return LRESULT(0);
+    }
     match msg {
         WM_NCHITTEST => {
             if let Some(hit) = resize_hit(p, l) {
@@ -1350,7 +1440,7 @@ unsafe extern "system" fn strip_proc(
         }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
             cancel_reveal(p);
-            SetTimer(Some(hwnd), HIDE, 450, None);
+            schedule_hide(p);
         }
         WM_TIMER if w.0 == REVEAL => {
             let _ = KillTimer(Some(hwnd), REVEAL);
@@ -1408,7 +1498,7 @@ unsafe extern "system" fn strip_proc(
                 && within_snap_reach(cursor, &button_rects(p)[1], reach)
                 && over_foreign_window(cursor)
             {
-                SetTimer(Some(hwnd), HIDE, 450, None);
+                schedule_hide(p);
                 return LRESULT(0);
             }
             let mut rect = RECT::default();
@@ -1554,7 +1644,7 @@ unsafe extern "system" fn button_proc(
             if (*p).hot_button == hwnd {
                 (*p).hot_button = HWND::default();
             }
-            SetTimer(Some((*p).strip), HIDE, 450, None);
+            schedule_hide(p);
             let _ = render(p);
         }
         WM_KEYDOWN if w.0 == VK_SPACE.0 as usize || w.0 == VK_RETURN.0 as usize => {
@@ -1614,6 +1704,158 @@ unsafe extern "system" fn button_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_strip_never_translates_the_page_at_any_reveal_progress() {
+        use zephium_core::geometry::Size;
+
+        for dpi in [96, 120, 144, 192] {
+            let scale = f64::from(dpi) / 96.0;
+            let (_, height, _, _) = paint::dimensions(dpi);
+            for content in [false, true] {
+                for hidden in [false, true] {
+                    let frame = |mode| {
+                        let metrics = layout::Metrics {
+                            sidebar_hidden: hidden,
+                            ..Default::default()
+                        };
+                        let rect =
+                            layout::compute(Size::new(1200.0, 800.0), mode, metrics, content)
+                                .chrome;
+                        ChromeFrame {
+                            mode,
+                            rect,
+                            fill_width: rect.width == 1200.0,
+                            travel: false,
+                        }
+                    };
+                    let top = Placement::for_frame(frame(layout::Mode::TopBar), hidden);
+                    assert_eq!(top, Placement::TabStrip);
+                    assert_eq!(top.page_left(), None);
+                    let sidebar = Placement::for_frame(frame(layout::Mode::Sidebar), hidden);
+                    assert_eq!(sidebar.page_left().is_some(), content);
+                    for opacity in 0..=255 {
+                        let pixels =
+                            (f64::from(height) * f64::from(opacity) / 255.0).round() as i32;
+                        assert_eq!(top.page_offset(pixels, scale, opacity), (0.0, false));
+                        if content {
+                            assert_eq!(
+                                sidebar.page_offset(pixels, scale, opacity),
+                                (f64::from(pixels) / scale, opacity > 0 && opacity < 255)
+                            );
+                        } else {
+                            assert_eq!(sidebar.page_offset(pixels, scale, opacity), (0.0, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_tab_strip_buttons_survive_pointer_leave_and_return_after_both_fullscreen_modes() {
+        struct Owner(HWND);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+        // SAFETY: this test owns a nonactivating, offscreen Win32 window on
+        // this thread. Destroying it tears down the subclasses and popups.
+        unsafe {
+            let owner = Owner(
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+                    -30000,
+                    -30000,
+                    1040,
+                    620,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("offscreen test window"),
+            );
+            assert!(install_on(owner.0));
+            let p = installed_state(owner.0).unwrap();
+            position(p, Placement::TabStrip);
+            let _ = ShowWindow(owner.0, SW_SHOWNOACTIVATE);
+            let visible = |shown: bool| {
+                assert_eq!((*p).expanded, shown);
+                assert_eq!((*p).opacity, if shown { 255 } else { 0 });
+                assert_eq!(IsWindowVisible((*p).strip).as_bool(), shown);
+                assert_eq!(IsWindowVisible((*p).edge).as_bool(), shown);
+                for button in (*p).buttons {
+                    assert_eq!(IsWindowVisible(button).as_bool(), shown);
+                }
+            };
+            visible(true);
+            let before = button_rects(p);
+            for (index, rect) in before.iter().enumerate() {
+                let center = POINT {
+                    x: (rect.left + rect.right) / 2,
+                    y: (rect.top + rect.bottom) / 2,
+                };
+                assert_eq!(button_at_point(p, center), (*p).buttons[index]);
+            }
+            for target in [(*p).edge, (*p).buttons[1]] {
+                let _ = SendMessageW(target, WM_MOUSEMOVE, None, None);
+                let _ = SendMessageW(target, WM_MOUSELEAVE, None, None);
+                for timer in [REVEAL, HIDE, FADE] {
+                    let _ = SendMessageW((*p).strip, WM_TIMER, Some(WPARAM(timer)), None);
+                }
+                visible(true);
+                assert_eq!(button_rects(p), before);
+            }
+            for (first, second) in [
+                (Suppression::Window, Suppression::Content),
+                (Suppression::Content, Suppression::Window),
+            ] {
+                suppress(p, first, true);
+                visible(false);
+                suppress(p, second, true);
+                suppress(p, first, false);
+                visible(false);
+                suppress(p, second, false);
+                visible(true);
+                assert_eq!(button_rects(p), before);
+            }
+            // A modal browser dialog can re-enable its owner without moving it.
+            let _ = EnableWindow(owner.0, false);
+            visible(false);
+            let _ = EnableWindow(owner.0, true);
+            visible(true);
+            assert_eq!(button_rects(p), before);
+
+            // Check the actual command sent by each native button. Consume the
+            // message here so no test window is maximized on the user's screen.
+            for (button, command) in
+                (*p).buttons
+                    .into_iter()
+                    .zip([SC_MINIMIZE, SC_MAXIMIZE, SC_CLOSE])
+            {
+                let _ = SendMessageW(button, BM_CLICK, None, None);
+                let mut posted = MSG::default();
+                assert!(PeekMessageW(
+                    &mut posted,
+                    Some(owner.0),
+                    WM_SYSCOMMAND,
+                    WM_SYSCOMMAND,
+                    PM_REMOVE
+                )
+                .as_bool());
+                assert_eq!(posted.wParam.0, command as usize);
+                let _ = SendMessageW(owner.0, WM_TIMER, Some(WPARAM(CLOSE_SETTLED)), None);
+                visible(true);
+                assert_eq!(button_rects(p), before);
+            }
+        }
+    }
+
     #[test]
     fn complete_button_rectangles_hit_at_fractional_dpi_and_negative_monitor_coordinates() {
         for dpi in [96, 120, 144, 192] {

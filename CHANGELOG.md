@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1 - Fixed Windows controls
+
+- Keep Minimize, Maximize or Restore, and Close visible beside the horizontal tabs. Moving the pointer to or away from the top edge leaves web pages and split views in place.
+- Hide the controls during F11 or video fullscreen and restore them when both fullscreen modes have ended.
+
 ## 1.3.0 - Desktop navigation and bookmarks
 
 - Open the bookmark manager from the bar, new tab page, Windows menus or Ctrl+Shift+O. Search, edit and move bookmarks and folders, undo a link deletion and confirm removal of a nonempty folder.

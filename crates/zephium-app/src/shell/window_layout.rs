@@ -109,7 +109,8 @@ impl Shell {
         let chrome_layout = layout::compute(win.size, win.mode, win.metrics, chrome_present);
         if !self.chrome.position(ChromeFrame {
             rect: chrome_layout.chrome,
-            fill_width: chrome_layout.content.is_none(),
+            mode: win.mode,
+            fill_width: win.mode == layout::Mode::TopBar || chrome_layout.content.is_none(),
             travel,
         }) {
             return NativeDispatch::Rejected;

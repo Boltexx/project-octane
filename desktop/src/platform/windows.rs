@@ -771,14 +771,9 @@ impl Chrome for ChromeAdapter {
     fn position(&self, frame: ChromeFrame) -> bool {
         let window = self.window.clone();
         let hidden = HIDDEN_SIDEBARS.with(|windows| windows.borrow().contains(self.window.label()));
-        let edge = if hidden {
-            zephium_core::layout::hidden_card_edge(frame.rect.width)
-        } else {
-            frame.rect.width
-        };
-        let page_left = (!frame.fill_width).then_some(frame.rect.x + edge);
+        let placement = caption::Placement::for_frame(frame, hidden);
         self.window
-            .run_on_main_thread(move || caption::set_page_left(&window, page_left))
+            .run_on_main_thread(move || caption::set_placement(&window, placement))
             .is_ok()
     }
 }
