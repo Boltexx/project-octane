@@ -6,6 +6,9 @@ import type { BookmarkCall, BookmarkResponse, BookmarkView } from "$shared/ipc/b
 import * as compose from "../lib/compose.svelte";
 import * as reveal from "../lib/reveal.svelte";
 import BookmarksPanel from "../components/BookmarksPanel.svelte";
+import { uiCommands } from "$domain/ui-commands";
+import { emitNativeEvent } from "$shared/testing/native-events";
+import { manage } from "../lib/interactions.svelte";
 
 const view = (id: string, title: string, url: string | null, children = 0): BookmarkView => ({
   id,
@@ -26,10 +29,15 @@ const reading = [view("4", "Long read", "https://essay.example/a")];
 const native = vi.hoisted(() => ({
   call: vi.fn(),
   open: vi.fn(async () => ({ operation_id: null, accepted: true })),
+  popup: vi.fn(async () => true),
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
-  return mockBindings({ bookmarkCall: native.call, browserOpenUrl: native.open });
+  return mockBindings({
+    bookmarkCall: native.call,
+    browserOpenUrl: native.open,
+    bookmarkMenuPopup: native.popup,
+  });
 });
 
 function answer(call: BookmarkCall): BookmarkResponse {
@@ -42,8 +50,164 @@ function answer(call: BookmarkCall): BookmarkResponse {
 }
 
 afterEach(() => {
+  uiCommands.dispose();
+  delete document.documentElement.dataset.theme;
   vi.clearAllMocks();
   reveal.take();
+});
+
+async function desktop() {
+  await page.viewport(680, 480);
+  const screen = await render(BookmarksPanel, { profile: "p", desktop: true });
+  screen.container.style.cssText =
+    "display:flex;flex-direction:column;inline-size:600px;block-size:284px;background:var(--color-chrome)";
+  await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
+  return screen;
+}
+
+test("the desktop manager fits a short window, including editing and folder confirmation", async () => {
+  const items = [
+    ...top,
+    ...Array.from({ length: 18 }, (_, i) =>
+      view(
+        String(i + 5),
+        "Article " + i + " " + "Technical documentation ".repeat(8),
+        "https://example.org/" + i,
+      ),
+    ),
+  ];
+  native.call.mockResolvedValue({ kind: "listing", items, path: [], folder: null });
+  const screen = await desktop();
+  const list = screen.container.querySelector<HTMLElement>(".list")!;
+  const assertFit = () => {
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+    expect(list.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      screen.container.getBoundingClientRect().bottom + 1,
+    );
+    expect(screen.container.scrollWidth).toBeLessThanOrEqual(600);
+    expect(screen.container.scrollHeight).toBeLessThanOrEqual(284);
+  };
+  for (const theme of ["light", "dark"]) {
+    document.documentElement.dataset.theme = theme;
+    await new Promise(requestAnimationFrame);
+    assertFit();
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    await page
+      .elementLocator(screen.container)
+      .screenshot({ path: `../../../../../target/bookmarks-desktop-${theme}.png` });
+  }
+  await screen.getByRole("button", { name: "Delete this folder and its 2 items" }).click();
+  assertFit();
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await screen.getByRole("button", { name: "Add bookmark", exact: true }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Address" })).toHaveFocus();
+  assertFit();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("form")).not.toBeInTheDocument();
+});
+
+test("the desktop search supports keyboard editing, clearing and folder navigation", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
+    call.kind === "search" ? { kind: "results", items: reading } : answer(call),
+  );
+  const screen = await desktop();
+  const search = screen.getByRole("searchbox", { name: "Search bookmarks" });
+  await search.fill("essay");
+  await expect.element(screen.getByRole("button", { name: /Long read/u })).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}{F2}");
+  await expect
+    .element(screen.getByRole("textbox", { name: "Address" }))
+    .toHaveValue("https://essay.example/a");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("essay");
+  await search.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  await expect.element(screen.getByRole("navigation", { name: "Folder" })).toBeVisible();
+  expect(native.call).toHaveBeenLastCalledWith("p", { kind: "list", folder: "1" });
+});
+
+test("a folder picker excludes the source, retries a rejected move and keeps the original location", async () => {
+  let blocked = true;
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) =>
+    call.kind === "move" && blocked ? { kind: "error", error: "cycle" } : answer(call),
+  );
+  const screen = await desktop();
+  const moves = screen.getByRole("button", { name: "Move to folder" });
+  await moves.first().click();
+  await expect.element(screen.getByRole("button", { name: "Reading" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await moves.nth(1).click();
+  const apply = screen.getByRole("button", { name: "Move here" });
+  await expect.element(apply).toBeDisabled();
+  await screen.getByRole("button", { name: "Reading" }).click();
+  await expect.element(apply).toBeEnabled();
+  expect(apply.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    screen.container.getBoundingClientRect().bottom,
+  );
+  await apply.click();
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Could not move this bookmark.");
+  blocked = false;
+  await apply.click();
+  await expect.element(screen.getByRole("button", { name: /Rust docs/u })).toBeVisible();
+  expect(native.call).toHaveBeenCalledWith("p", {
+    kind: "move",
+    id: "2",
+    parent: "1",
+    index: 0xffff_ffff,
+  });
+  expect(native.call).toHaveBeenLastCalledWith("p", { kind: "list", folder: null });
+});
+
+test("a toolbar request reveals its current row before asking to delete", async () => {
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  manage("p", "3", "remove");
+  const screen = await desktop();
+  await expect.element(screen.getByRole("group", { name: "Delete", exact: true })).toBeVisible();
+  expect(native.call).toHaveBeenCalledWith("p", { kind: "reveal", id: "3" });
+  expect(native.call).not.toHaveBeenCalledWith("p", { kind: "remove", id: "3" });
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(screen.getByRole("group", { name: "Delete", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+test("the native menu opens a new tab once and disarms on a profile change", async () => {
+  await uiCommands.init();
+  native.call.mockImplementation(async (_profile: string, call: BookmarkCall) => answer(call));
+  const screen = await desktop();
+  const actions = screen.getByRole("button", { name: "Bookmark actions" }).nth(2);
+  await actions.click();
+  emitNativeEvent("uiCommand", "bookmark.menu.openNewTab");
+  await vi.waitFor(() =>
+    expect(native.open).toHaveBeenCalledExactlyOnceWith("https://doc.rust-lang.org/std/", true),
+  );
+  await actions.click();
+  await screen.rerender({ profile: "b", desktop: true });
+  emitNativeEvent("uiCommand", "bookmark.menu.openNewTab");
+  await new Promise(requestAnimationFrame);
+  expect(native.open).toHaveBeenCalledOnce();
+});
+
+test("a pending deletion cannot expose an undo or write the URL in the next profile", async () => {
+  let finish!: (value: BookmarkResponse) => void;
+  native.call.mockImplementation((_profile: string, call: BookmarkCall) =>
+    call.kind === "remove"
+      ? new Promise<BookmarkResponse>((resolve) => (finish = resolve))
+      : Promise.resolve(answer(call)),
+  );
+  const screen = await desktop();
+  await screen.getByRole("button", { name: "Delete", exact: true }).first().click();
+  await screen.rerender({ profile: "b", desktop: true });
+  finish({ kind: "saved", id: null });
+  await new Promise(requestAnimationFrame);
+  await expect.element(screen.getByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  expect(
+    native.call.mock.calls.filter(([profile, call]) => profile === "b" && call.kind !== "list"),
+  ).toEqual([]);
 });
 
 test("browses folders, opens links, and renames a bookmark without changing its URL", async () => {

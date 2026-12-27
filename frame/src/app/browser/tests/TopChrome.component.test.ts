@@ -1,17 +1,27 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
-import type { BookmarkCall, BookmarkResponse, DownloadView } from "$shared/ipc/bindings";
+import type {
+  BookmarkCall,
+  BookmarkResponse,
+  DownloadView,
+  WebExtensionView,
+} from "$shared/ipc/bindings";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { surface } from "$domain/surface";
+import { extensions } from "$domain/extensions";
+import { uiCommands } from "$domain/ui-commands";
+import { findInPage } from "$features/address";
 import { tabs } from "$domain/tabs";
 import { webext } from "$domain/webext";
 import TopChromeStage from "./TopChromeStage.svelte";
 
 const native = vi.hoisted(() => ({
   downloads: [] as DownloadView[],
+  pinned: [] as WebExtensionView[],
+  edit: vi.fn(async () => true),
   back: vi.fn(async (_id: string) => ({ operation_id: "back", accepted: true })),
   forward: vi.fn(async (_id: string) => ({ operation_id: "forward", accepted: true })),
   reload: vi.fn(async (_id: string) => ({ operation_id: "reload", accepted: true })),
@@ -36,7 +46,9 @@ vi.mock("$shared/ipc/bindings", async () => {
     tabsForward: native.forward,
     tabsReload: native.reload,
     tabsActivate: native.activate,
-    webExtensionList: async () => ({ status: "ok", data: [] }),
+    webExtensionList: async () => ({ status: "ok", data: native.pinned }),
+    launcherEdit: native.edit,
+    pageFind: async () => true,
     downloadCall: async (_profile, call) => {
       const cleanup = { running: false, error: null };
       return call.kind === "updates"
@@ -56,8 +68,13 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 afterEach(() => {
   native.downloads = [];
+  native.pinned = [];
+  uiCommands.dispose();
+  findInPage.dispose();
+  extensions.dispose();
   surface.dispose();
   tabs.dispose();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -66,6 +83,8 @@ let snapshot = 2;
 async function openChrome(
   kind: "default" | "incognito" = "default",
   url: string | null = "https://docs.example/guide",
+  props: { splitting?: boolean; onSelect?: (id: string) => void; oncancelSplit?: () => void } = {},
+  name = kind === "incognito" ? "Private" : "Default",
 ) {
   await surface.init();
   await tabs.init();
@@ -80,7 +99,7 @@ async function openChrome(
   const other = tabFixture({ id: "tab-2", title: "Other page", url: "https://other.example/" });
   emitNativeEvent("itemsChanged", {
     projection_revision: revision(++snapshot),
-    profile: { id: "profile-1", name: kind === "incognito" ? "Private" : "Default", kind },
+    profile: { id: "profile-1", name, kind },
     spaces: [],
     active_space_id: null,
     nodes: [],
@@ -90,7 +109,7 @@ async function openChrome(
   });
   await webext.refresh();
   await page.viewport(1100, 220);
-  return render(TopChromeStage);
+  return render(TopChromeStage, props);
 }
 
 test("top chrome exposes the active profile alongside the address field", async () => {
@@ -239,10 +258,150 @@ test("tab selection and adding the current page use existing native commands", a
   expect(native.runCommand).toHaveBeenCalledExactlyOnceWith("bookmark.add");
 });
 
+test.each(["bookmarks", "extensions", "history", "downloads", "settings"])(
+  "the browser back button leaves %s without navigating its hidden site",
+  async (destination) => {
+    const screen = await openChrome();
+    emitNativeEvent("uiCommand", `browser.${destination}`);
+    const back = screen.getByRole("button", { name: "Back", exact: true });
+    const reload = screen.getByRole("button", { name: "Reload", exact: true });
+    await expect.element(reload).toBeDisabled();
+    await expect
+      .element(screen.getByRole("button", { name: "Forward", exact: true }))
+      .toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Bookmark This Page" })).toBeDisabled();
+    await back.click();
+    expect(native.runCommand).toHaveBeenCalledExactlyOnceWith("browser.return");
+    expect(native.back).not.toHaveBeenCalled();
+    emitNativeEvent("uiCommand", "browser.return");
+    await expect.element(reload).toBeEnabled();
+    await back.click();
+    expect(native.back).toHaveBeenCalledExactlyOnceWith("tab-1");
+  },
+);
+
 test("private profiles expose neither bookmark reads nor bookmark controls", async () => {
   const screen = await openChrome("incognito");
 
   expect(screen.container.querySelector("[data-zephium-bookmarks-bar]")).toBeNull();
   expect(screen.container.querySelector('[aria-label="Bookmark This Page"]')).toBeNull();
   expect(native.bookmarkCall).not.toHaveBeenCalled();
+});
+
+test("split mode highlights only the other tab and keeps a cancel action inside the chrome", async () => {
+  const onSelect = vi.fn();
+  const oncancelSplit = vi.fn();
+  const screen = await openChrome("default", undefined, {
+    splitting: true,
+    onSelect,
+    oncancelSplit,
+  });
+  await page.viewport(680, 200);
+  expect(screen.container.querySelector("[data-zephium-bookmarks-bar]")).toBeNull();
+  const choices = screen.container.querySelectorAll('[data-split-candidate="true"]');
+  expect(choices).toHaveLength(1);
+  expect(choices[0]!.getAttribute("data-zephium-tab-id")).toBe("tab-2");
+  await expect.element(screen.getByText("Choose a second tab for split view")).toBeVisible();
+  const cancel = screen.getByRole("button", { name: "Cancel", exact: true });
+  expect(cancel.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(112);
+  await screen.getByRole("button", { name: "Other page", exact: true }).click();
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("tab-2");
+  expect(native.activate).not.toHaveBeenCalled();
+  await cancel.click();
+  expect(oncancelSplit).toHaveBeenCalledOnce();
+});
+
+test("the address shortcut selects the full URL locally and preserves the native page fallback", async () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await uiCommands.init();
+  const screen = await openChrome();
+  findInPage.show("tab-1");
+  await expect.element(screen.getByRole("searchbox")).toHaveFocus();
+  emitNativeEvent("uiCommand", "url.focus");
+  const input = screen.container.querySelector<HTMLInputElement>("[data-zephium-address]")!;
+  await expect.poll(() => document.activeElement).toBe(input);
+  expect(findInPage.isOpen()).toBe(false);
+  expect(native.edit).not.toHaveBeenCalled();
+  expect(input.value).toBe("https://docs.example/guide");
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+  await userEvent.keyboard("{Escape}");
+  expect(input.value).toBe("docs.example");
+  focus.mockReturnValue(false);
+  emitNativeEvent("uiCommand", "url.focus");
+  await expect.poll(() => native.edit.mock.calls.length).toBe(1);
+  expect(native.edit).toHaveBeenCalledWith("tab-1", "https://docs.example/guide");
+});
+
+test("all three pinned actions, the store, bookmarks and a long profile fit the minimum width", async () => {
+  await extensions.init();
+  native.pinned = ["Surfshark", "Bitwarden", "Reader"].map((name) => ({
+    profile_id: "profile-1",
+    install_id: `install-${name}`,
+    name,
+    id: name,
+    version: "1.0",
+    description: "",
+    enabled: true,
+    icon: null,
+    state: "running",
+    error: null,
+    warnings: [],
+    limitations: [],
+    access: "all",
+    sites: [],
+    site_scoped: false,
+    has_options: false,
+    held_update: null,
+    sideloaded: false,
+    pinned: true,
+  }));
+  const screen = await openChrome(
+    "default",
+    "https://chromewebstore.google.com/detail/example/abcdefghijklmnopabcdefghijklmnop",
+    {},
+    "Long Profile ".repeat(24),
+  );
+  emitNativeEvent("extensionActionsChanged", {
+    projection_revision: revision(++snapshot),
+    profile_id: "profile-1",
+    tab_id: "tab-1",
+    actions: native.pinned.map(({ name, install_id }) => ({
+      runtime: { install_id, generation: revision(1) },
+      revision: revision(1),
+      label: name,
+      badge: "CZ",
+      icon_rgba_base64: null,
+      enabled: true,
+      presents_popup: true,
+      unread_badge: false,
+    })),
+  });
+  const chrome = screen.container.querySelector<HTMLElement>(".horizon-chrome")!;
+  await expect.poll(() => chrome.querySelectorAll("[data-pinned-extension]").length).toBe(3);
+  const manage = screen.getByRole("button", { name: "Manage bookmarks", exact: true });
+  for (const width of [1100, 781, 680, 640]) {
+    await page.viewport(width, 200);
+    expect(chrome.getBoundingClientRect().height).toBe(112);
+    expect(chrome.scrollWidth).toBeLessThanOrEqual(chrome.clientWidth);
+    expect(
+      chrome.querySelector("[data-zephium-address]")!.getBoundingClientRect().width,
+    ).toBeGreaterThan(115);
+    const buttons = chrome.querySelectorAll<HTMLElement>(".chrome-toolbar button");
+    for (const button of buttons) {
+      const rect = button.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(width);
+      expect(rect.bottom).toBeLessThanOrEqual(76);
+    }
+    await expect.element(manage).toBeVisible();
+    expect(manage.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(112);
+  }
+  await manage.click();
+  expect(native.runCommand).toHaveBeenCalledExactlyOnceWith("browser.bookmarks");
+  emitNativeEvent("uiCommand", "browser.extensions");
+  expect(chrome.querySelectorAll("[data-pinned-extension]")).toHaveLength(0);
+  expect(chrome.querySelector("[data-extension-store-install]")).toBeNull();
+  emitNativeEvent("uiCommand", "browser.return");
+  expect(chrome.querySelectorAll("[data-pinned-extension]")).toHaveLength(3);
 });

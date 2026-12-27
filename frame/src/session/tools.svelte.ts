@@ -47,6 +47,8 @@ async function initialize(owner: number) {
       [
         "browser.settings",
         "browser.history",
+        "browser.bookmarks",
+        "browser.extensions",
         "browser.downloads",
         "browser.tasks",
         "browser.notes",

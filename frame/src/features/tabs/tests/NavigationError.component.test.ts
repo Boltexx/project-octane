@@ -76,7 +76,9 @@ test("a badware page names the list, goes back first and lets the person continu
     blocked: "badware",
     can_continue: true,
   });
-  await expect.element(page.getByRole("heading")).toHaveTextContent("Zephium blocked scam.example");
+  await expect
+    .element(page.getByRole("heading"))
+    .toHaveTextContent("Octane Browser blocked scam.example");
   await expect
     .element(page.getByRole("alert"))
     .toHaveTextContent("uBlock Origin's Badware list as a known scam or malware site");

@@ -68,6 +68,17 @@ export function frameConfig(pages: readonly Page[]): UserConfig {
           codeSplitting: {
             groups: [
               {
+                // Group small startup labels that also appear in lazy pages.
+                // Otherwise each distinct set of consumers (bar, manager,
+                // launcher) adds a native request for a handful of strings.
+                name: "startup-messages",
+                priority: 1,
+                test: /[\\/]src[\\/]shared[\\/]i18n[\\/]/u,
+                tags: ["$initial"],
+                entriesAware: true,
+                entriesAwareMergeThreshold: 1024,
+              },
+              {
                 name: "messages",
                 test: /[\\/]src[\\/]shared[\\/]i18n[\\/]/u,
                 entriesAware: true,

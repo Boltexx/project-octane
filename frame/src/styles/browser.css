@@ -46,8 +46,10 @@
 /* Work places native panes from measured rects, and a scale in flight would be
    measured: the pane would land off by the amount the page had left to grow,
    with no resize to say so. Its page only fades. */
-.stage-page[data-page="work"] {
+.stage-page[data-page="work"],
+.topbar .stage-page {
   animation-name: stage-fade;
+  animation-duration: var(--motion-base);
 }
 @keyframes stage-fade {
   from {
@@ -130,12 +132,12 @@
 /* A section change lands like a native settings pane: the new content rises
    into place while it fades in, on the same curve as the menus. */
 .settings-view {
-  animation: settings-view-in var(--motion-page) var(--ease-emphasized) both;
+  animation: settings-view-in var(--motion-base) var(--ease-emphasized) backwards;
 }
 @keyframes settings-view-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(4px);
   }
 }
 .browse-tab {

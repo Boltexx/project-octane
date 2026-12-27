@@ -1,6 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { flushSync } from "svelte";
+import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { revision, tabFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
@@ -25,9 +27,28 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 afterEach(() => {
+  delete document.documentElement.dataset.reduceMotion;
   tabs.dispose();
   vi.clearAllMocks();
 });
+
+let version = 20;
+function project(count: number, active: number, prefix = "Document") {
+  const stamp = revision(++version);
+  emitNativeEvent("itemsChanged", {
+    projection_revision: stamp,
+    profile: null,
+    spaces: [],
+    active_space_id: null,
+    nodes: [],
+    tabs: Array.from({ length: count }, (_, index) =>
+      tabFixture({ id: String(index), title: `${prefix} ${index}`, projection_revision: stamp }),
+    ),
+    active: String(active),
+    split_group: null,
+  });
+  flushSync();
+}
 
 test("horizontal tabs preserve native projections and route select, close, new, and menu actions", async () => {
   await tabs.init();
@@ -130,3 +151,95 @@ test("the new-tab button stays beside the last tab instead of at the far edge", 
   expect(gap).toBeGreaterThanOrEqual(0);
   expect(gap).toBeLessThanOrEqual(8);
 });
+
+test("keyboard navigation opens the focused tab's native menu without switching the page", async () => {
+  await tabs.init();
+  project(12, 0);
+  const screen = await render(TabStrip, { onSelect: tabs.activate });
+  const buttons = screen.container.querySelectorAll<HTMLButtonElement>(".tab-open");
+  buttons[0]!.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(buttons[1]);
+  await userEvent.keyboard("{End}");
+  expect(document.activeElement).toBe(buttons[11]);
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  const rect = buttons[11]!.getBoundingClientRect();
+  expect(native.tabMenu).toHaveBeenCalledExactlyOnceWith(
+    "11",
+    rect.left + rect.width / 2,
+    rect.bottom,
+    expect.objectContaining({ page: true }),
+  );
+  await userEvent.keyboard("{Home}{ArrowRight}{ArrowLeft}");
+  expect(document.activeElement).toBe(buttons[0]);
+  const menu = new KeyboardEvent("keydown", {
+    key: "ContextMenu",
+    bubbles: true,
+    cancelable: true,
+  });
+  buttons[0]!.dispatchEvent(menu);
+  expect(menu.defaultPrevented).toBe(true);
+  expect(native.tabMenu.mock.calls).toHaveLength(2);
+  expect(native.activate).not.toHaveBeenCalled();
+  await userEvent.keyboard("{ArrowRight}{Enter}");
+  expect(native.activate).toHaveBeenCalledExactlyOnceWith("1");
+});
+
+test("only selection and resizing reveal a distant tab while ordinary wheels scroll the strip", async () => {
+  await page.viewport(1000, 200);
+  await tabs.init();
+  project(15, 14);
+  const screen = await render(TabStrip, { onSelect: tabs.activate });
+  const list = screen.container.querySelector<HTMLElement>(".chrome-tab-list")!;
+  const current = () =>
+    list.querySelector<HTMLElement>('[data-selected="true"]')!.getBoundingClientRect();
+  await expect.poll(() => list.scrollLeft).toBeGreaterThan(0);
+  await page.viewport(680, 200);
+  await expect.poll(() => current().right).toBeLessThanOrEqual(list.getBoundingClientRect().right);
+  const wheel = (ctrlKey: boolean) => {
+    const event = new WheelEvent("wheel", {
+      deltaY: -120,
+      ctrlKey,
+      cancelable: true,
+      bubbles: true,
+    });
+    list.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const atEnd = list.scrollLeft;
+  expect(wheel(true)).toBe(false);
+  expect(list.scrollLeft).toBe(atEnd);
+  expect(wheel(false)).toBe(true);
+  expect(list.scrollLeft).toBeLessThan(atEnd);
+  const scrolled = list.scrollLeft;
+  project(15, 14, "New title");
+  expect(list.scrollLeft).toBe(scrolled);
+  project(15, 0);
+  expect(current().left).toBeGreaterThanOrEqual(list.getBoundingClientRect().left);
+  expect(list.querySelectorAll("[data-zephium-tab-id]")).toHaveLength(15);
+});
+
+test.each([false, true])(
+  "tab edits keep one native projection with reduced motion %s",
+  async (reduce) => {
+    document.documentElement.dataset.reduceMotion = String(reduce);
+    const skipMotion = reduce || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    await page.viewport(1000, 200);
+    await tabs.init();
+    project(2, 0);
+    const screen = await render(TabStrip, { onSelect: tabs.activate });
+    const list = screen.container.querySelector<HTMLElement>(".chrome-tab-list")!;
+    expect(list.querySelector("[data-zephium-tab-id]")!.getAnimations()).toHaveLength(0);
+    project(3, 2);
+    await Promise.resolve();
+    const row = list.querySelector<HTMLElement>('[data-zephium-tab-id="2"]')!;
+    expect(
+      row.getAnimations().some((a) => a instanceof Animation && !(a instanceof CSSTransition)),
+    ).toBe(!skipMotion);
+    project(2, 0);
+    expect(list.querySelectorAll("[data-zephium-tab-id]")).toHaveLength(2);
+    expect(list.querySelectorAll("[data-zephium-tab-label]")).toHaveLength(2);
+    expect(list.querySelector('[data-zephium-tab-id="2"]')).toBeNull();
+    if (skipMotion) expect(list.querySelector("[inert]")).toBeNull();
+  },
+);

@@ -8,6 +8,7 @@ export type BrowserPage =
   | "settings"
   | "extensions"
   | "history"
+  | "bookmarks"
   | "downloads"
   | "work"
   | "tasks"
@@ -21,6 +22,12 @@ let underneath: BrowserPage | null = null;
 let error = $state(false);
 let generation = 0;
 let navigationEpoch = 0;
+let confirmation: ((destination: BrowserPage | null) => void) | null = null;
+function finishNavigation(destination: BrowserPage | null = null) {
+  const notify = confirmation;
+  confirmation = null;
+  notify?.(destination);
+}
 let stop: (() => void) | null = null;
 let observationLifetime = new AbortController();
 let initialized = false;
@@ -31,6 +38,8 @@ async function initialize(epoch: number) {
   const listeners = await listenAll([
     events.browserReturn.listen(() => {
       if (epoch !== generation) return;
+      navigationEpoch++;
+      finishNavigation();
       underneath = null;
       flushSync(() => {
         page = null;
@@ -40,6 +49,7 @@ async function initialize(epoch: number) {
       if (epoch !== generation) return;
       if (payload === "browser.return-failed") {
         navigationEpoch++;
+        finishNavigation();
         error = true;
         return;
       }
@@ -51,6 +61,7 @@ async function initialize(epoch: number) {
               destination === "settings" ||
               destination === "extensions" ||
               destination === "history" ||
+              destination === "bookmarks" ||
               destination === "downloads" ||
               destination === "tasks" ||
               destination === "notes" ||
@@ -60,6 +71,7 @@ async function initialize(epoch: number) {
             : undefined;
       if (confirmed !== undefined) {
         navigationEpoch++;
+        finishNavigation(confirmed);
         if (confirmed === null || confirmed === "work") underneath = null;
         else if (page === "work") underneath = "work";
         flushSync(() => {
@@ -96,6 +108,7 @@ export function init(): Promise<void> {
 }
 export function dispose() {
   generation++;
+  finishNavigation();
   observationLifetime.abort();
   initialized = false;
   initializing = null;
@@ -106,10 +119,32 @@ export function dispose() {
   underneath = null;
   error = false;
 }
-export async function open(next: BrowserPage | null) {
+export function open(next: BrowserPage | null) {
+  return navigate(next);
+}
+
+/** A deferred command may settle before the native page is visible. Only a
+ * matching projection can authorize work intended for that page. */
+export function openConfirmed(next: BrowserPage): Promise<boolean> {
+  if (page === next) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finishNavigation(), 5000);
+    void navigate(next, (destination) => {
+      clearTimeout(timer);
+      resolve(destination === next);
+    });
+  });
+}
+
+async function navigate(next: BrowserPage | null, onPage?: (page: BrowserPage | null) => void) {
+  finishNavigation();
+  confirmation = onPage ?? null;
   const request = ++navigationEpoch;
   const fail = () => {
-    if (request === navigationEpoch) error = true;
+    if (request === navigationEpoch) {
+      finishNavigation();
+      error = true;
+    }
   };
   error = false;
   try {

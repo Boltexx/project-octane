@@ -3836,6 +3836,20 @@ fn toggle_window_fullscreen(window: &WebviewWindow) {
     let _ = changed;
 }
 
+// Preserve the user's shortcut IDs. Horizontal chrome has no sidebar to host
+// these tools, so both menu commands and full-page links use the same actor path.
+fn chrome_destination(id: &str) -> Option<&str> {
+    match id {
+        "tool.bookmarks" => Some("bookmarks"),
+        "tool.history" => Some("history"),
+        "tool.downloads" => Some("downloads"),
+        "tool.notes" => Some("notes"),
+        "tool.tasks" => Some("tasks"),
+        "tool.time" => Some("time"),
+        _ => id.strip_prefix("browser."),
+    }
+}
+
 fn execute_command(app: &tauri::AppHandle, id: &str) -> zephium_ipc::OperationAdmission {
     if id == "browser.quit" {
         app.exit(0);
@@ -3957,30 +3971,21 @@ fn execute_command(app: &tauri::AppHandle, id: &str) -> zephium_ipc::OperationAd
             rejected_operation()
         };
     }
-    if matches!(
-        id,
-        "tool.notes"
-            | "tool.tasks"
-            | "tool.ai"
-            | "tool.time"
-            | "tool.history"
-            | "tool.downloads"
-            | "tool.bookmarks"
-            | "extensions.manage"
-    ) {
+    if matches!(id, "tool.ai" | "extensions.manage") {
         return if try_emit_to_privileged(app, MAIN_LABEL, EVENT_UI, &id) {
             accepted_ui_operation()
         } else {
             rejected_operation()
         };
     }
-    if let Some(destination) = id.strip_prefix("browser.") {
+    if let Some(destination) = chrome_destination(id) {
         let page = match destination {
             "work" => Some(zephium_app::BrowserPage::Work),
             "settings" => Some(zephium_app::BrowserPage::Settings),
             "extensions" => Some(zephium_app::BrowserPage::Extensions),
             "history" => Some(zephium_app::BrowserPage::History),
             "downloads" => Some(zephium_app::BrowserPage::Downloads),
+            "bookmarks" => Some(zephium_app::BrowserPage::Bookmarks),
             "tasks" => Some(zephium_app::BrowserPage::Tasks),
             "notes" => Some(zephium_app::BrowserPage::Notes),
             "time" => Some(zephium_app::BrowserPage::Time),
@@ -5045,7 +5050,9 @@ fn tab_menu_popup(
     y: f64,
     context: TabMenuContext,
 ) -> bool {
-    if !authorize(&caller, CallerPolicy::Main, "tab_menu_popup") || !bounded(&id, MAX_ITEM_ID_BYTES)
+    if !authorize(&caller, CallerPolicy::Main, "tab_menu_popup")
+        || shutdown_started(&app)
+        || !bounded(&id, MAX_ITEM_ID_BYTES)
     {
         return false;
     }
@@ -5081,13 +5088,17 @@ fn tab_menu_popup(
     let Some(target) = app.try_state::<TabMenuTarget>() else {
         return false;
     };
+    let Ok(menu) = build_tab_menu(&app, context, private_window::active()) else {
+        return false;
+    };
     if !target.arm(item, capture) {
         return false;
     }
-    let Ok(menu) = build_tab_menu(&app, context) else {
+    if caller.popup_menu_at(&menu, anchor).is_err() {
+        let _ = target.take();
         return false;
-    };
-    caller.popup_menu_at(&menu, anchor).is_ok()
+    }
+    true
 }
 
 #[tauri::command]
@@ -5099,7 +5110,10 @@ fn bookmark_menu_popup(
     y: f64,
     folder: bool,
 ) -> bool {
-    if !authorize(&caller, CallerPolicy::Main, "bookmark_menu_popup") {
+    if !authorize(&caller, CallerPolicy::Main, "bookmark_menu_popup")
+        || shutdown_started(&app)
+        || private_window::active()
+    {
         return false;
     }
     let Ok(inner_size) = caller.inner_size() else {
@@ -5229,7 +5243,7 @@ fn chrome_menu_popup(
     page: bool,
     can_split: bool,
 ) -> bool {
-    if !authorize(&caller, CallerPolicy::Main, "chrome_menu_popup") {
+    if !authorize(&caller, CallerPolicy::Main, "chrome_menu_popup") || shutdown_started(&app) {
         return false;
     }
     let Ok(inner_size) = caller.inner_size() else {
@@ -5250,7 +5264,9 @@ fn chrome_menu_popup(
         return false;
     };
     let keymap = keymap_overrides(&app);
-    let Ok(menu) = build_chrome_menu(&app, &keymap, page, can_split) else {
+    let Ok(menu) = build_chrome_menu(&app, &keymap, page, can_split, private_window::active())
+        .and_then(|menu| offered_only(&app, menu))
+    else {
         return false;
     };
     caller.popup_menu_at(&menu, anchor).is_ok()
@@ -5301,7 +5317,7 @@ async fn profile_menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64
 #[tauri::command]
 #[specta::specta]
 fn tools_menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f64) -> bool {
-    if !authorize(&caller, CallerPolicy::Main, "tools_menu_popup") {
+    if !authorize(&caller, CallerPolicy::Main, "tools_menu_popup") || shutdown_started(&app) {
         return false;
     }
     let Ok(inner_size) = caller.inner_size() else {
@@ -5322,7 +5338,9 @@ fn tools_menu_popup(caller: WebviewWindow, app: tauri::AppHandle, x: f64, y: f64
         return false;
     };
     let keymap = keymap_overrides(&app);
-    let Ok(menu) = build_tools_menu(&app, &keymap).and_then(|menu| offered_only(&app, menu)) else {
+    let Ok(menu) = build_tools_menu(&app, &keymap, private_window::active())
+        .and_then(|menu| offered_only(&app, menu))
+    else {
         return false;
     };
     caller.popup_menu_at(&menu, anchor).is_ok()
@@ -5402,7 +5420,9 @@ fn files_qa_session_directory() -> std::io::Result<Option<std::path::PathBuf>> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("OctaneBrowserFilesQA"));
     if !root.is_absolute() {
-        return Err(std::io::Error::other("The file QA data root must be absolute"));
+        return Err(std::io::Error::other(
+            "The file QA data root must be absolute",
+        ));
     }
     webext_qa::data_dir(root, Some(&label)).map(Some)
 }
@@ -6036,13 +6056,14 @@ const PAGE_CLEAR_SITE_DATA_COMMAND: &str = "page.clearSiteData";
 /// The bookmark panel arms the row it opened the menu on and applies the
 /// choice itself, through the same calls a click makes. Native only relays
 /// which entry was chosen, so it never holds a bookmark id.
-const BOOKMARK_MENU_ACTION_IDS: [&str; 6] = [
+const BOOKMARK_MENU_ACTION_IDS: [&str; 7] = [
     "bookmarkmenu.open",
     "bookmarkmenu.openNewTab",
     "bookmarkmenu.copyLink",
     "bookmarkmenu.rename",
     "bookmarkmenu.remove",
     "bookmarkmenu.removeFolder",
+    "bookmarkmenu.move",
 ];
 
 const TAB_MENU_ACTION_IDS: [&str; 14] = [
@@ -6196,179 +6217,218 @@ fn build_chrome_menu(
     overrides: &std::collections::HashMap<String, String>,
     page: bool,
     can_split: bool,
+    private: bool,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, PredefinedMenuItem};
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+
+    // Keep commands tied to their resolved shortcuts, including custom bindings.
     let resolved = zephium_core::commands::resolve(overrides);
-    let item =
-        |id: &str, enabled: bool| build_command_menu_item_enabled(handle, &resolved, id, enabled);
-    let new_tab = item("tab.new", true)?;
-    let new_private = item("window.newPrivate", true)?;
+    let item = |id: &str| build_command_menu_item(handle, &resolved, id);
+    let page_item = |id: &str| build_command_menu_item_enabled(handle, &resolved, id, page);
     let sides = private_window::items(handle, &resolved)?;
-    let reopen = item("tab.reopen", true)?;
-    let first = PredefinedMenuItem::separator(handle)?;
-    let bookmark = item("bookmark.add", page)?;
-    let copy_link = item("page.copyLink", page)?;
-    let second = PredefinedMenuItem::separator(handle)?;
-    let split = item("split.choose", can_split)?;
-    let compact = item(SIDEBAR_COMPACT_COMMAND, true)?;
-    let third = PredefinedMenuItem::separator(handle)?;
-    let history = item("browser.history", true)?;
-    let bookmarks = item("tool.bookmarks", true)?;
-    let settings = item("browser.settings", true)?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&new_tab, &new_private];
-    items.extend(private_window::refs(&sides));
-    items.extend([
-        &reopen as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
-        &first,
-        &bookmark,
-        &copy_link,
-        &second,
-        &split,
-        &compact,
-        &third,
-        &history,
-        &bookmarks,
-        &settings,
-    ]);
-    Menu::with_items(handle, &items)
+    let private_action = if private {
+        "window.closePrivate"
+    } else {
+        "window.newPrivate"
+    };
+    let mut menu = MenuBuilder::new(handle)
+        .item(&item("tab.new")?)
+        .item(&item(private_action)?)
+        .items(&private_window::refs(&sides))
+        .item(&item("tab.reopen")?)
+        .separator();
+    if !private {
+        menu = menu.item(&item("browser.history")?);
+    }
+    menu = menu.item(&item("tool.downloads")?);
+    if !private {
+        let extensions =
+            MenuItemBuilder::with_id("extensions.manage", menu_text::label("Manage Extensions…"))
+                .build(handle)?;
+        menu = menu.item(&item("tool.bookmarks")?).item(&extensions);
+    }
+
+    // Submenus keep the native popup usable at the minimum window height.
+    // The feature pass removes tools the user has switched off.
+    let tools = SubmenuBuilder::new(handle, menu_text::label("Tools"))
+        .item(&item("tool.notes")?)
+        .item(&item("tool.tasks")?)
+        .item(&item("tool.time")?)
+        .separator()
+        .item(&item("settings.shortcuts")?)
+        .build()?;
+    let appearance = SubmenuBuilder::new(handle, menu_text::label("Appearance"))
+        .item(&item("theme.system")?)
+        .item(&item("theme.light")?)
+        .item(&item("theme.dark")?)
+        .build()?;
+    let view = SubmenuBuilder::new(handle, menu_text::label("View"))
+        .item(&page_item("zoom.in")?)
+        .item(&page_item("zoom.out")?)
+        .item(&page_item("zoom.reset")?)
+        .separator()
+        .item(&item("window.fullscreen")?)
+        .item(&build_command_menu_item_enabled(
+            handle,
+            &resolved,
+            "split.choose",
+            page && can_split,
+        )?)
+        .item(&appearance)
+        .build()?;
+    menu = menu.item(&tools).separator().item(&view);
+    if page {
+        if !private {
+            menu = menu.item(&item("bookmark.add")?);
+        }
+        menu = menu
+            .item(&item("page.copyLink")?)
+            .item(&item("find.show")?)
+            .item(&item("page.save")?)
+            .item(&item("page.print")?);
+    }
+    menu.separator()
+        .item(&item("browser.settings")?)
+        .item(&build_quit_menu_item(handle)?)
+        .build()
 }
 
 fn build_tab_menu(
     handle: &tauri::AppHandle,
     context: TabMenuContext,
+    private: bool,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+
+    // Context commands carry the right-clicked tab even if it is in the
+    // background. Never attach the focused tab's global accelerators here.
     let item = |index: usize, title: &str, enabled: bool| {
         MenuItemBuilder::with_id(TAB_MENU_ACTION_IDS[index], menu_text::label(title))
             .enabled(enabled)
             .build(handle)
     };
-    let reload = item(0, "Reload Tab", true)?;
-    let duplicate = item(1, "Duplicate Tab", context.page)?;
-    let copy_link = item(2, "Copy Link", context.page)?;
-    let bookmark = item(3, "Bookmark Tab", context.page)?;
-    let clear_site_data = item(
-        TAB_MENU_CLEAR_SITE_DATA,
-        "Clear Data for This Site…",
-        context.page,
-    )?;
-    let first = PredefinedMenuItem::separator(handle)?;
-    let keep = if context.essential {
-        item(5, "Remove from Essentials", true)?
-    } else {
-        item(4, "Add to Essentials", context.page)?
-    };
-    let split = item(6, "Open in Split View", context.can_split)?;
-    let mute = if !zephium_engine::page_mute_supported() {
-        None
-    } else if context.muted {
-        Some(item(11, "Unmute Tab", true)?)
-    } else {
-        Some(item(10, "Mute Tab", context.page)?)
-    };
-    let stop_capture = match context.capture {
-        Some(_) => Some(item(12, "Stop Camera and Microphone", true)?),
-        None => None,
-    };
+    let mut menu = MenuBuilder::new(handle);
+    let mut has_tab_actions = context.page;
+    if !context.media_only {
+        if context.page {
+            menu = menu
+                .item(&item(0, "Reload Tab", true)?)
+                .item(&item(1, "Duplicate Tab", true)?)
+                .item(&item(2, "Copy Link", true)?);
+            if !private {
+                menu = menu.item(&item(3, "Bookmark Tab", true)?);
+            }
+            menu = menu.separator();
+        }
+        if !private {
+            if context.essential {
+                menu = menu.item(&item(5, "Remove from Essentials", true)?);
+                has_tab_actions = true;
+            } else if context.page {
+                menu = menu.item(&item(4, "Add to Essentials", true)?);
+            }
+            if let Some(move_to) =
+                spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?
+            {
+                menu = menu.item(&move_to);
+                has_tab_actions = true;
+            }
+        }
+        if context.page {
+            menu = menu.item(&item(6, "Open in Split View", context.can_split)?);
+        }
+    }
+
+    if context.capture.is_some() {
+        menu = menu.item(&item(12, "Stop Camera and Microphone", true)?);
+        has_tab_actions = true;
+    }
+    if zephium_engine::page_mute_supported() {
+        if context.muted {
+            menu = menu.item(&item(11, "Unmute Tab", true)?);
+            has_tab_actions = true;
+        } else if context.page {
+            menu = menu.item(&item(10, "Mute Tab", true)?);
+        }
+    }
     if context.media_only {
-        let items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = stop_capture
-            .iter()
-            .chain(mute.iter())
-            .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
-            .collect();
-        return Menu::with_items(handle, &items);
+        return menu.build();
     }
-    let second = PredefinedMenuItem::separator(handle)?;
-    let close = item(7, "Close Tab", true)?;
-    let others = item(8, "Close Other Tabs", context.others)?;
-    let below = item(9, "Close Tabs Below", context.below)?;
-    let move_to = spaces::tab_menu_section(handle, &format!("tabmenu.{}", spaces::TAB_MENU_MOVE))?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
-        &reload,
-        &duplicate,
-        &copy_link,
-        &bookmark,
-        &clear_site_data,
-        &first,
-        &keep,
-        &split,
-    ];
-    if let Some(move_to) = &move_to {
-        items.push(move_to);
+    if context.page && !private {
+        menu = menu.item(&item(
+            TAB_MENU_CLEAR_SITE_DATA,
+            "Clear Data for This Site…",
+            true,
+        )?);
     }
-    if let Some(mute) = &mute {
-        items.push(mute);
+    if has_tab_actions {
+        menu = menu.separator();
     }
-    if let Some(stop_capture) = &stop_capture {
-        items.push(stop_capture);
-    }
-    items.extend([
-        &second as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
-        &close,
-        &others,
-        &below,
-    ]);
-    Menu::with_items(handle, &items)
+    // The actor closes following unpinned entries. They run horizontally
+    // in Octane's tab strip even though the actor still calls them "below".
+    menu.item(&item(7, "Close Tab", true)?)
+        .item(&item(8, "Close Other Tabs", context.others)?)
+        .item(&item(9, "Close Tabs to the Right", context.below)?)
+        .build()
 }
 
 fn build_bookmark_menu(
     handle: &tauri::AppHandle,
     folder: bool,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItemBuilder, PredefinedMenuItem};
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+
     let item = |index: usize, title: &str| {
         MenuItemBuilder::with_id(BOOKMARK_MENU_ACTION_IDS[index], menu_text::label(title))
             .build(handle)
     };
-    let open = item(0, "Open")?;
-    let rename = item(3, "Rename")?;
-    if folder {
-        let separator = PredefinedMenuItem::separator(handle)?;
-        let remove = item(5, "Delete Folder")?;
-        return Menu::with_items(handle, &[&open, &separator, &rename, &remove]);
+    let mut menu = MenuBuilder::new(handle).item(&item(0, "Open")?);
+    if !folder {
+        menu = menu
+            .item(&item(1, "Open in New Tab")?)
+            .item(&item(2, "Copy Link")?);
     }
-    let new_tab = item(1, "Open in New Tab")?;
-    let first = PredefinedMenuItem::separator(handle)?;
-    let copy_link = item(2, "Copy Link")?;
-    let second = PredefinedMenuItem::separator(handle)?;
-    let remove = item(4, "Delete")?;
-    Menu::with_items(
-        handle,
-        &[
-            &open, &new_tab, &first, &copy_link, &second, &rename, &remove,
-        ],
-    )
+    let edit = if folder {
+        item(3, "Rename")?
+    } else {
+        item(3, "Edit")?
+    };
+    let delete = if folder {
+        item(5, "Delete Folder")?
+    } else {
+        item(4, "Delete")?
+    };
+    menu.separator()
+        .item(&edit)
+        .item(&item(6, "Move…")?)
+        .separator()
+        .item(&delete)
+        .build()
 }
 
-/// Identity and browser destinations use a native menu at every sidebar width.
+/// The shelf's context menu shares the same destinations as the main popup.
 fn build_tools_menu(
     handle: &tauri::AppHandle,
     overrides: &std::collections::HashMap<String, String>,
+    private: bool,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, PredefinedMenuItem};
+    use tauri::menu::MenuBuilder;
     let resolved = zephium_core::commands::resolve(overrides);
     let item = |id: &str| build_command_menu_item(handle, &resolved, id);
-    let notes = item("tool.notes")?;
-    let tasks = item("tool.tasks")?;
-    let activity = item("tool.time")?;
-    let first = PredefinedMenuItem::separator(handle)?;
-    let history = item("tool.history")?;
-    let downloads = item("tool.downloads")?;
-    let bookmarks = item("tool.bookmarks")?;
-    let second = PredefinedMenuItem::separator(handle)?;
-    let all_history = item("browser.history")?;
-    // The panel is the quick way in; the full destination is its own entry, the
-    // same shape as Show All History.
-    let all_tasks = item("browser.tasks")?;
-    let all_notes = item("browser.notes")?;
-    let settings = item("browser.settings")?;
-    Menu::with_items(
-        handle,
-        &[
-            &notes, &tasks, &activity, &first, &history, &downloads, &bookmarks, &second,
-            &all_history, &all_notes, &all_tasks, &settings,
-        ],
-    )
+    let mut menu = MenuBuilder::new(handle)
+        .item(&item("tool.notes")?)
+        .item(&item("tool.tasks")?)
+        .item(&item("tool.time")?)
+        .separator();
+    if !private {
+        menu = menu
+            .item(&item("tool.history")?)
+            .item(&item("tool.bookmarks")?);
+    }
+    menu.item(&item("tool.downloads")?)
+        .separator()
+        .item(&item("browser.settings")?)
+        .build()
 }
 
 fn build_profile_menu(
@@ -6376,74 +6436,43 @@ fn build_profile_menu(
     overrides: &std::collections::HashMap<String, String>,
     roster: Option<&zephium_ipc::ProfilesView>,
 ) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{CheckMenuItemBuilder, Menu, MenuItemBuilder, PredefinedMenuItem};
+    use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder};
+
     let resolved = zephium_core::commands::resolve(overrides);
     let item = |id: &str| build_command_menu_item(handle, &resolved, id);
-    let profile =
-        MenuItemBuilder::with_id("settings.profiles", menu_text::label("Manage Profiles…"))
-            .build(handle)?;
-    let account =
-        MenuItemBuilder::with_id("settings.account", menu_text::label("Account…")).build(handle)?;
-    let first = PredefinedMenuItem::separator(handle)?;
-    let new_tab = item("tab.new")?;
-    let new_private = item("window.newPrivate")?;
-    let sides = private_window::items(handle, &resolved)?;
-    let split =
-        MenuItemBuilder::with_id("split.choose", menu_text::label("Split View…")).build(handle)?;
-    let second = PredefinedMenuItem::separator(handle)?;
-    let notes = item("tool.notes")?;
-    let tasks = item("tool.tasks")?;
-    let time = item("tool.time")?;
-    let history = item("tool.history")?;
-    let downloads = item("tool.downloads")?;
-    let bookmarks = item("tool.bookmarks")?;
-    let extensions = MenuItemBuilder::with_id("extensions.manage", menu_text::label("Extensions…"))
-        .build(handle)?;
-    let third = PredefinedMenuItem::separator(handle)?;
-    let settings = item("browser.settings")?;
-    let quit = build_quit_menu_item(handle)?;
-    let mut profile_items = Vec::new();
+    let mut menu = MenuBuilder::new(handle);
     if let Some(roster) = roster {
         for entry in &roster.profiles {
             let current = !roster.private && roster.current.as_deref() == Some(entry.id.as_str());
-            profile_items.push(
-                CheckMenuItemBuilder::with_id(
-                    format!("{}{}", profiles::MENU_SWITCH_PREFIX, entry.id),
-                    entry.name.replace('&', "&&"),
-                )
-                .checked(current)
-                .enabled(!current)
-                .build(handle)?,
-            );
+            // A tab character introduces a shortcut on Windows, and an
+            // ampersand introduces a mnemonic. Profile names are plain text.
+            let name: String = entry.name.chars().filter(|c| !c.is_control()).collect();
+            let profile = CheckMenuItemBuilder::with_id(
+                format!("{}{}", profiles::MENU_SWITCH_PREFIX, entry.id),
+                name.replace('&', "&&"),
+            )
+            .checked(current)
+            .enabled(!current)
+            .build(handle)?;
+            menu = menu.item(&profile);
+        }
+        if !roster.profiles.is_empty() {
+            menu = menu.separator();
         }
     }
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = profile_items
-        .iter()
-        .map(|entry| entry as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
-        .collect();
-    items.extend([
-        &profile as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
-        &account,
-        &first,
-        &new_tab,
-        &new_private,
-    ]);
-    items.extend(private_window::refs(&sides));
-    items.extend([
-        &split as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
-        &second,
-        &notes,
-        &tasks,
-        &time,
-        &history,
-        &downloads,
-        &bookmarks,
-        &extensions,
-        &third,
-        &settings,
-        &quit,
-    ]);
-    Menu::with_items(handle, &items)
+    let manage =
+        MenuItemBuilder::with_id("settings.profiles", menu_text::label("Manage Profiles…"))
+            .build(handle)?;
+    let sides = private_window::items(handle, &resolved)?;
+    menu = menu
+        .item(&manage)
+        .separator()
+        .items(&private_window::refs(&sides));
+    if roster.is_some_and(|view| view.private) {
+        menu.item(&item("window.closePrivate")?).build()
+    } else {
+        menu.item(&item("window.newPrivate")?).build()
+    }
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
@@ -6562,9 +6591,7 @@ fn install_async_runtime() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if cfg!(all(unix, not(target_os = "macos"))) {
-        diagnostic!(
-            "Octane Browser isn't available on Linux yet."
-        );
+        diagnostic!("Octane Browser isn't available on Linux yet.");
         std::process::exit(1);
     }
     #[cfg(feature = "adblock-qa")]
@@ -8273,16 +8300,17 @@ mod tests {
         assert!(!shelf.contains("tabs.split("));
         assert!(!shelf.contains("addMenuPopup"));
         let native_menu = include_str!("lib.rs")
-            .split("fn build_profile_menu(")
+            .split("fn build_chrome_menu(")
             .nth(1)
             .unwrap()
-            .split("fn handle_run_event")
+            .split("fn build_tab_menu(")
             .next()
             .unwrap();
-        assert!(native_menu.contains(r#"with_id("split.choose", menu_text::label("Split View…"))"#));
+        assert!(native_menu.contains(r#""split.choose""#));
+        assert!(native_menu.contains("page && can_split"));
         assert!(native_menu.contains(r#"item("tab.new")"#));
-        assert!(sidebar.contains(r#"command.id === "split.choose""#));
-        assert!(sidebar.contains("splitting = true"));
+        assert!(sidebar.contains(r#"if (command.id === "split.choose") chooseSplit()"#));
+        assert!(sidebar.contains("<TopChrome {splitting} onSelect={selectTab}"));
         assert!(!sidebar.contains("onclick={tabs.open}"));
     }
 
@@ -9967,6 +9995,26 @@ mod tests {
         assert!(!super::search_action_in_bounds(&SearchAction::RunCommand {
             id: "a".repeat(super::MAX_COMMAND_ID_BYTES + 1),
         }));
+    }
+
+    #[test]
+    fn horizontal_tool_shortcuts_route_to_the_same_pages_as_the_toolbar() {
+        for page in [
+            "bookmarks",
+            "history",
+            "downloads",
+            "notes",
+            "tasks",
+            "time",
+        ] {
+            let id = format!("tool.{page}");
+            assert_eq!(super::chrome_destination(&id), Some(page));
+            let full = format!("browser.{page}");
+            assert_eq!(super::chrome_destination(&full), Some(page));
+        }
+        assert_eq!(super::chrome_destination("tool.return"), None);
+        assert_eq!(super::chrome_destination("bookmark.add"), None);
+        assert_eq!(super::chrome_destination("tool.ai"), None);
     }
 
     #[test]

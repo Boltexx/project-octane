@@ -259,6 +259,36 @@ fn browser_page_hides_native_content_and_restores_exact_tab() {
 }
 
 #[test]
+fn bookmark_manager_preserves_the_active_tab_and_refuses_private_profiles() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let web = active_id(&screen);
+    navigate_and_commit(&mut shell, web, "bookmarks-return.example");
+    let manager = crate::BrowserPage::Bookmarks;
+    assert_eq!(manager.command_id(), "browser.bookmarks");
+    for _ in 0..2 {
+        let opened = shell.handle_operation(Command::ShowBrowserPage(Some(manager)));
+        assert_eq!(opened.outcome, OperationOutcome::Deferred);
+        assert_eq!(shell.active_browser_page(), Some(manager));
+        assert_eq!(active_id(&screen), web);
+        assert_eq!(shell.items_snapshot().unwrap().tabs.len(), 1);
+    }
+    shell.handle_operation(Command::ShowBrowserPage(None));
+    assert_eq!(shell.active_browser_page(), None);
+    assert_eq!(active_id(&screen), web);
+    let owner = shell.windows.focused().unwrap().profile;
+    let mut private = shell.profiles.remove(owner).unwrap();
+    private.kind = zephium_core::profiles::ProfileKind::Incognito;
+    assert!(shell.profiles.insert(private));
+    let before = engine.calls();
+    let denied = shell.handle_operation(Command::ShowBrowserPage(Some(manager)));
+    assert_eq!(denied.outcome, OperationOutcome::Rejected);
+    assert_eq!(denied.reason, OperationReason::InvalidScope);
+    assert_eq!(shell.active_browser_page(), None);
+    assert_eq!(engine.calls(), before);
+}
+
+#[test]
 fn settings_is_a_window_page_and_extensions_is_a_deduplicated_tab() {
     use zephium_core::item::{BrowserOwnedTab, TabContent};
 

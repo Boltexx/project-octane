@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 - Desktop navigation and bookmarks
+
+- Open the bookmark manager from the bar, new tab page, Windows menus or Ctrl+Shift+O. Search, edit and move bookmarks and folders, undo a link deletion and confirm removal of a nonempty folder.
+- Keep the manager tied to the selected profile and unavailable in private windows. Ignore stale menu actions after a profile change.
+- Open history, downloads and tools in the horizontal window. Use Back to return to browsing. Note commands wait for the requested page to open.
+- Scroll crowded tab strips, open a tab menu with Shift+F10 and choose a second tab for split view. Escape cancels the selection.
+- Refine Windows menus, compact layouts and transitions. Respect reduced motion, including animation delays.
+
 ## 1.3.0-beta.1 - Desktop interface preview
 
 - Updated horizontal tabs, the address field and browser controls. Blank tabs now have a visible title.

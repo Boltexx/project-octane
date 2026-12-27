@@ -78,7 +78,11 @@ export const architecture = {
           },
           {
             from: { element: { type: "features", captured: { module: "library" } } },
-            allow: { to: { element: { type: "features", captured: { module: "downloads" } } } },
+            allow: {
+              to: {
+                element: { type: "features", captured: { module: ["downloads", "bookmarks"] } },
+              },
+            },
           },
           {
             from: { file: { categories: "entry" } },

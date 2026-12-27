@@ -30,6 +30,7 @@
     onSelect,
     onClose,
     onContextMenu,
+    onKeyDown,
     onPointerDown,
     onPointerMove,
     onPointerUp,
@@ -49,6 +50,7 @@
     onSelect: (id: string) => void;
     onClose: (id: string) => void;
     onContextMenu: (event: MouseEvent, tab: TabView) => void;
+    onKeyDown?: (event: KeyboardEvent, tab: TabView) => void;
     onPointerDown: (event: PointerEvent, tab: TabView) => void;
     onPointerMove: (event: PointerEvent) => void;
     onPointerUp: (event: PointerEvent) => void;
@@ -91,6 +93,9 @@
     style:padding-inline-start={`${indent}px`}
     aria-current={active ? "page" : undefined}
     aria-label={label}
+    title={topbar ? label : undefined}
+    aria-keyshortcuts={topbar ? "Shift+F10" : undefined}
+    onkeydown={(event) => onKeyDown?.(event, tab)}
     oncontextmenu={(event) => onContextMenu(event, tab)}
     onpointerdown={(event) => onPointerDown(event, tab)}
     onpointermove={onPointerMove}
@@ -263,6 +268,7 @@
   /* The ring sits inside the row: outside it, it would collide with the
      rows above and below at a 4px gap. */
   .tab-open:focus-visible {
+    outline: 2px solid var(--color-ring);
     outline-offset: -2px;
   }
 
@@ -349,6 +355,11 @@
 
   .browse-tab-topbar .tab-close:hover {
     color: var(--color-text);
+  }
+
+  .browse-tab-topbar .tab-close:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: -1px;
   }
 
   @media (forced-colors: active) {

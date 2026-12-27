@@ -189,6 +189,19 @@ impl Shell {
         let Some(window) = self.windows.focused().map(|window| window.id) else {
             return operation_result(OperationOutcome::Rejected, OperationReason::NoFocusedWindow);
         };
+        // A shortcut may still arrive when the private window has no bookmark bar.
+        // Reject it before changing the native layout or the previous browser page.
+        if page == Some(crate::BrowserPage::Bookmarks)
+            && !self
+                .windows
+                .focused()
+                .and_then(|window| self.profiles.get(window.profile))
+                .is_some_and(|profile| {
+                    profile.kind != zephium_core::profiles::ProfileKind::Incognito
+                })
+        {
+            return operation_result(OperationOutcome::Rejected, OperationReason::InvalidScope);
+        }
         if page.is_none() && self.active_browser_page().is_some() {
             if self.browser_page.is_none()
                 && self

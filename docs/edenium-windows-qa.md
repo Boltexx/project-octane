@@ -10,9 +10,17 @@ From the repository root with the locked dependencies installed:
 
 ```powershell
 pnpm -C frame test --testTimeout 30000
-pnpm -C frame test:component AboutPage AboutLinksWindows UpdateCards HistoryPage HistoryPanel DownloadsList DownloadStatus ProfilesLook WebExtensionManager ImportBrowserData
+pnpm -C frame test:component OctaneStart TopChrome Shell.component.test.ts WindowsChrome WindowsLook `
+    TabRow TabStrip TabCapacityState TabReorder AddressField AddressFind NavigationError `
+    BookmarksBar BookmarksPanel NewTabCustomization NewTabMaterial NewTabLook NewTabSearch `
+    HistoryPage HistoryPanel DownloadsList DownloadStatus ProfilesLook ProfilesPage ProfileDeletion `
+    SettingsNavigation SettingsNewTab StartupPages NotesPage KeyboardPage WindowsPrivacy `
+    ClearBrowsingData ClearSiteData WebExtensionManager ExtensionRow WebExtensionReview `
+    ProxyRows WindowsProfileProxy SidebarNotice ImportBrowserData AboutPage AboutLinksWindows UpdateCards --testTimeout 30000
 cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
 cargo test --locked -p zephium-desktop --lib
+cargo test --locked -p zephium-desktop --lib -- --ignored --test-threads=1 platform::windows
+cargo test --locked -p zephium-app --lib bookmark_manager_preserves
 node --test scripts/qualification/session-cookies.test.mjs
 node --test scripts/qualification/session-fixture.test.mjs
 node --test scripts/qualification/windows-popup-input.test.mjs
@@ -80,8 +88,17 @@ browser launches, including shutdown diagnostics for nonzero exits.
 
 ## Native acceptance
 
+Repeat the desktop checks at 680 × 480 and 1240 × 800 in light and dark themes.
+Run the session harness with its own QA executable and disposable data. If Windows
+denies access to the volatile WebView2 registry key, record startup as blocked.
+The component tests use simulated native responses and cannot verify that startup.
+
 | Area | Procedure and expected result |
 | --- | --- |
+| Desktop navigation | Open history with Ctrl+H, downloads with Ctrl+J and bookmarks with Ctrl+Shift+O. Check that Reload and the bookmark button stay disabled. Back returns to the same web tab. |
+| Bookmark management | Create two folders, add a link, edit its title, move it between folders, search, remove and undo. Cancel a nonempty folder deletion. Reopen after restart. Switch profiles while editing and verify that no change crosses profiles. Confirm that private windows cannot open the manager. |
+| Tab controls | Overflow the strip with tabs and check wheel scrolling, keyboard focus, Shift+F10 and visibility of the active tab. Start split selection, cancel with Escape, then repeat and choose a different tab. |
+| Motion and sizing | Pin several extensions, use a long profile name and check the address field and window controls at minimum size. Enable reduced motion and verify that tabs and shortcuts appear without staggered delays. |
 | Startup and taskbar | Launch `target/release/Octane Browser.exe`, pin it, close and reopen from the pin. The window opens as Octane Browser and the rounded icon stays the same. |
 | Existing profile | Open the updated executable with an existing Edenium profile. Settings, tabs, profile names, history, and bookmarks are still present. |
 | YouTube sign-in | With an authorized test account in a normal profile, log in, play a video, close via the window button, and reopen from the same pin. Repeat three times and after signing out and in to Windows. Compare with the blocker and VPN disabled, then enable each individually. Record whether the site is logged out or silently recovers on refresh. |

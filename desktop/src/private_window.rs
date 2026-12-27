@@ -38,6 +38,12 @@ fn standing() -> Standing {
     *FOLLOWED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The last native roster, used only to present the appropriate popup items.
+/// The actor still checks the focused profile when it executes the action.
+pub(crate) fn active() -> bool {
+    standing() == Standing::Private
+}
+
 /// Follows each roster projection. The menu bar is rebuilt only when the
 /// private window appears or goes, since setting it makes every title flash;
 /// moving between the sides only moves the check.

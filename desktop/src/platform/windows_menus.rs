@@ -64,7 +64,7 @@ unsafe extern "system" fn popup_started(
 ) {
     let mut class = [0u16; 32];
     let length = GetClassNameW(hwnd, &mut class);
-    if String::from_utf16_lossy(&class[..length.max(0) as usize]) != "#32768" {
+    if String::from_utf16_lossy(&class[..length.max(0) as usize]) != "#32768" || high_contrast() {
         return;
     }
     let preference = DWMWCP_ROUND;
@@ -125,6 +125,19 @@ fn background(dark: bool) -> COLORREF {
         rgb(249, 249, 251)
     }
 }
+
+// Keep short popups consistent and cap unusually long titles from pages,
+// profiles and extensions. The shortcut always gets its own, uncut column.
+fn row_width(label: u32, shortcut: u32, scale: f64) -> u32 {
+    let px = |value: f64| (scale * value).round() as u32;
+    let hint = if shortcut == 0 {
+        0
+    } else {
+        shortcut + px(28.0)
+    };
+    (label.min(px(320.0)) + hint + px(64.0)).max(px(192.0))
+}
+
 pub fn install(window: &WebviewWindow) -> bool {
     let Ok(hwnd) = window.hwnd() else {
         return false;
@@ -304,15 +317,11 @@ unsafe extern "system" fn procedure(
                             ((label.bottom - label.top) as u32 + pad)
                                 .max((menu.scale * 32.0).round() as u32)
                         };
-                        // Label, then a clear gap, then the shortcut, so the
-                        // two never run into each other.
-                        let hint_width = hint.map_or(0, |hint| {
-                            (hint.right - hint.left).max(0) as u32
-                                + (menu.scale * 28.0).round() as u32
-                        });
-                        measure.itemWidth = (label.right - label.left).max(0) as u32
-                            + hint_width
-                            + (menu.scale * 64.0).round() as u32;
+                        measure.itemWidth = row_width(
+                            (label.right - label.left).max(0) as u32,
+                            hint.map_or(0, |hint| (hint.right - hint.left).max(0) as u32),
+                            menu.scale,
+                        );
                         return LRESULT(1);
                     }
                 }
@@ -339,7 +348,7 @@ unsafe extern "system" fn procedure(
                     .unwrap_or_default()
                     .to_lowercase()
                     .to_string();
-                let matches: Vec<_> = menu
+                let mut matches: Vec<_> = menu
                     .rows
                     .iter()
                     .filter(|row| {
@@ -349,12 +358,23 @@ unsafe extern "system" fn procedure(
                                 == 0
                     })
                     .collect();
+                // Menu labels without explicit mnemonics still support
+                // first-letter selection. Only Enter confirms a selection.
+                let explicit = !matches.is_empty();
+                if !explicit && !key.trim().is_empty() {
+                    matches.extend(menu.rows.iter().filter(|row| {
+                        starts_with_key(&row.text, &key)
+                            && GetMenuState(menu.handle, row.position, MF_BYPOSITION)
+                                & (MF_DISABLED.0 | MF_GRAYED.0)
+                                == 0
+                    }));
+                }
                 if !matches.is_empty() {
                     let highlighted = matches.iter().position(|row| {
                         GetMenuState(menu.handle, row.position, MF_BYPOSITION) & MF_HILITE.0 != 0
                     });
                     let row = matches[highlighted.map_or(0, |index| (index + 1) % matches.len())];
-                    let action = if matches.len() == 1 {
+                    let action = if explicit && matches.len() == 1 {
                         MNC_EXECUTE
                     } else {
                         MNC_SELECT
@@ -390,7 +410,8 @@ unsafe fn paint(menu: &Menu, row: &Row, draw: &DRAWITEMSTRUCT) {
     let px = |v: f64| (v * menu.scale).round() as i32;
     let mut rect = draw.rcItem;
     let selected = draw.itemState.0 & ODS_SELECTED.0 != 0;
-    if selected && !row.kind.contains(MFT_SEPARATOR) {
+    let disabled = draw.itemState.0 & (ODS_DISABLED.0 | ODS_GRAYED.0) != 0;
+    if selected && !disabled && !row.kind.contains(MFT_SEPARATOR) {
         // A rounded plate inset from the menu's edge, as Windows 11 draws its own.
         let brush = CreateSolidBrush(if menu.dark {
             rgb(60, 60, 66)
@@ -429,12 +450,11 @@ unsafe fn paint(menu: &Menu, row: &Row, draw: &DRAWITEMSTRUCT) {
     } else {
         SelectObject(dc, menu.font.into());
         SetBkMode(dc, TRANSPARENT);
-        let disabled = draw.itemState.0 & (ODS_DISABLED.0 | ODS_GRAYED.0) != 0;
         SetTextColor(
             dc,
             match (disabled, menu.dark) {
-                (true, true) => rgb(108, 108, 115),
-                (true, false) => rgb(166, 166, 172),
+                (true, true) => rgb(126, 126, 134),
+                (true, false) => rgb(143, 143, 151),
                 (false, true) => rgb(240, 240, 243),
                 (false, false) => rgb(28, 28, 31),
             },
@@ -447,35 +467,47 @@ unsafe fn paint(menu: &Menu, row: &Row, draw: &DRAWITEMSTRUCT) {
         rect.right -= px(20.0);
         let tab = row.text.iter().position(|c| *c == 9);
         let mut label = row.text[..tab.unwrap_or(row.text.len())].to_vec();
+        let mut label_rect = rect;
+        let mut shortcut = tab.map(|index| row.text[index + 1..].to_vec());
+        if let Some(text) = shortcut.as_mut() {
+            let mut hint = RECT::default();
+            draw_text(
+                dc,
+                text,
+                &mut hint,
+                DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
+            );
+            label_rect.right = (rect.right - (hint.right - hint.left) - px(20.0)).max(rect.left);
+        }
         draw_text(
             dc,
             &mut label,
-            &mut rect,
+            &mut label_rect,
             DT_SINGLELINE
                 | DT_VCENTER
                 | DT_LEFT
+                | DT_END_ELLIPSIS
                 | if draw.itemState.0 & ODS_NOACCEL.0 != 0 {
                     DT_HIDEPREFIX
                 } else {
                     DRAW_TEXT_FORMAT(0)
                 },
         );
-        if let Some(tab) = tab {
+        if let Some(text) = shortcut.as_mut() {
             // The shortcut is a caption on its row, a step quieter than the label.
             if !disabled {
                 SetTextColor(
                     dc,
                     if menu.dark {
-                        rgb(150, 150, 158)
+                        rgb(173, 173, 181)
                     } else {
-                        rgb(118, 118, 126)
+                        rgb(96, 96, 104)
                     },
                 );
             }
-            let mut hint = row.text[tab + 1..].to_vec();
             draw_text(
                 dc,
-                &mut hint,
+                text,
                 &mut rect,
                 DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX,
             );
@@ -546,9 +578,173 @@ fn mnemonic(text: &[u16]) -> Option<String> {
     }
     None
 }
+
+fn starts_with_key(text: &[u16], key: &str) -> bool {
+    let label = text.split(|c| *c == 9).next().unwrap_or_default();
+    String::from_utf16_lossy(label)
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(|first| first.to_lowercase().to_string() == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_width_bounds_titles_and_preserves_shortcut_space_at_each_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let px = |n: f64| (n * scale).round() as u32;
+            assert_eq!(row_width(0, 0, scale), px(192.0));
+            let longest = row_width(4000, 0, scale);
+            assert_eq!(longest, px(384.0));
+            assert_eq!(row_width(4000, px(120.0), scale), longest + px(148.0));
+        }
+    }
+
+    #[test]
+    fn menu_type_selection_reads_the_label_and_excludes_the_accelerator() {
+        let matches =
+            |s: &str, key: &str| starts_with_key(&s.encode_utf16().collect::<Vec<_>>(), key);
+        assert!(matches(" Open\tCtrl+O", "o"));
+        assert!(matches("Česko", "č"));
+        assert!(!matches("Open\tCtrl+O", "c"));
+        assert!(!matches("\tCtrl+Q", "c"));
+    }
+
+    #[test]
+    #[ignore = "owns the native Windows event loop, run this test in isolation"]
+    fn desktop_popup_menus_follow_the_tab_profile_and_feature_switches() {
+        use tauri::menu::MenuItemKind;
+
+        fn actions(items: &[MenuItemKind<tauri::Wry>]) -> HashMap<String, bool> {
+            let mut found = HashMap::new();
+            let mut separator = true;
+            for entry in items {
+                if matches!(entry, MenuItemKind::Predefined(_)) {
+                    assert!(!separator, "empty group in native popup");
+                    separator = true;
+                    continue;
+                }
+                separator = false;
+                if let MenuItemKind::Submenu(sub) = entry {
+                    found.extend(actions(&sub.items().unwrap()));
+                } else {
+                    let enabled = entry
+                        .as_menuitem()
+                        .is_none_or(|item| item.is_enabled().unwrap());
+                    assert!(found.insert(entry.id().0.clone(), enabled).is_none());
+                }
+            }
+            assert!(!separator, "empty popup or trailing separator");
+            found
+        }
+
+        // No real Octane window, profile, WebView or provider is needed.
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        context.config_mut().identifier = "app.octane.native-menu-test".into();
+        let keymap = crate::keymap::Keymap::default();
+        keymap.follow_preference("tasks.enabled", "false");
+        let app = tauri::Builder::default()
+            .any_thread()
+            .manage(keymap)
+            .build(context)
+            .unwrap();
+        let handle = app.handle();
+        let overrides = HashMap::from([("tool.bookmarks".into(), "Ctrl+Shift+O".into())]);
+        for private in [true, false] {
+            let menu = crate::build_tools_menu(handle, &overrides, private).unwrap();
+            let menu = crate::offered_only(handle, menu).unwrap();
+            let entries = actions(&menu.items().unwrap());
+            assert_eq!(entries.contains_key("tool.history"), !private);
+            assert_eq!(entries.contains_key("tool.bookmarks"), !private);
+            assert!(entries["tool.downloads"] && entries["browser.settings"]);
+            assert!(!entries.contains_key("tool.tasks"));
+        }
+        for page in [true, false] {
+            for private in [true, false] {
+                let menu =
+                    crate::build_chrome_menu(handle, &overrides, page, true, private).unwrap();
+                let menu = crate::offered_only(handle, menu).unwrap();
+                let entries = actions(&menu.items().unwrap());
+                assert!(entries["tool.downloads"] && entries["browser.settings"]);
+                assert_eq!(entries.contains_key("window.closePrivate"), private);
+                assert_eq!(entries.contains_key("window.newPrivate"), !private);
+                assert!(entries["tool.notes"] && entries["settings.shortcuts"]);
+                assert!(!entries.contains_key("tool.tasks"));
+                assert!(!entries.contains_key("sidebar.toggleCompact"));
+                assert_eq!(entries["split.choose"], page);
+                assert_eq!(entries.contains_key("find.show"), page);
+                assert_eq!(entries.contains_key("bookmark.add"), page && !private);
+                assert_eq!(entries.contains_key("browser.history"), !private);
+                assert_eq!(entries.contains_key("tool.bookmarks"), !private);
+                assert_eq!(entries.contains_key("extensions.manage"), !private);
+                let context = crate::TabMenuContext {
+                    page,
+                    can_split: false,
+                    essential: false,
+                    others: true,
+                    below: false,
+                    muted: false,
+                    capture: None,
+                    media_only: false,
+                };
+                let tab = crate::build_tab_menu(handle, context, private).unwrap();
+                let entries = actions(&tab.items().unwrap());
+                assert_eq!(entries.contains_key("tabmenu.bookmark"), page && !private);
+                assert_eq!(entries.contains_key("tabmenu.reload"), page);
+                assert!(entries["tabmenu.closeOthers"]);
+                assert!(!entries["tabmenu.closeBelow"]);
+            }
+        }
+        for folder in [true, false] {
+            let menu = crate::build_bookmark_menu(handle, folder).unwrap();
+            let entries = actions(&menu.items().unwrap());
+            assert!(entries["bookmarkmenu.move"] && entries["bookmarkmenu.rename"]);
+            assert_eq!(entries.contains_key("bookmarkmenu.openNewTab"), !folder);
+            assert_eq!(entries.contains_key("bookmarkmenu.copyLink"), !folder);
+            assert_eq!(entries.contains_key("bookmarkmenu.remove"), !folder);
+            assert_eq!(entries.contains_key("bookmarkmenu.removeFolder"), folder);
+        }
+        let profile = crate::build_profile_menu(handle, &overrides, None).unwrap();
+        let entries = actions(&profile.items().unwrap());
+        assert!(entries["settings.profiles"] && entries["window.newPrivate"]);
+        assert!(!entries.contains_key("settings.account"));
+        let mut roster = zephium_ipc::ProfilesView {
+            current: Some("home".into()),
+            private: false,
+            private_tabs: Some(1),
+            profiles: vec![zephium_ipc::ProfileEntryView {
+                id: "home".into(),
+                name: "R&D\tHome\n".into(),
+                kind: zephium_ipc::ProfileKindView::Default,
+                avatar: zephium_ipc::ProfileAvatarView {
+                    style: zephium_ipc::ProfileAvatarStyleView::Initials,
+                    color: 0,
+                    symbol: 0,
+                    revision: 0,
+                },
+            }],
+        };
+        for private in [false, true] {
+            roster.private = private;
+            crate::private_window::follow(handle, &roster);
+            assert_eq!(crate::private_window::active(), private);
+            let profile = crate::build_profile_menu(handle, &overrides, Some(&roster)).unwrap();
+            let items = profile.items().unwrap();
+            let entries = actions(&items);
+            assert_eq!(entries.contains_key("window.closePrivate"), private);
+            let MenuItemKind::Check(current) = &items[0] else {
+                panic!("profile check missing");
+            };
+            assert_eq!(current.is_checked().unwrap(), !private);
+            assert_eq!(current.is_enabled().unwrap(), private);
+            assert!(!current.text().unwrap().chars().any(char::is_control));
+        }
+    }
+
     #[test]
     fn empty_menu_labels_are_safe_during_measurement_and_paint() {
         unsafe {

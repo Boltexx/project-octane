@@ -8,12 +8,31 @@ import { tabs } from "$domain/tabs";
 import { surface } from "$domain/surface";
 import { webext } from "$domain/webext";
 import { preferences } from "$domain/preferences";
+import { uiCommands } from "$domain/ui-commands";
+import * as notices from "$session/notice.svelte";
 import type { SearchContext } from "$shared/ipc/bindings";
 import Shell from "../Shell.svelte";
 
 const native = vi.hoisted(() => ({
   command: vi.fn(async () => ({ accepted: true, operation_id: null })),
   profiles: vi.fn(async () => true),
+  split: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  bookmarks: vi.fn(async (_profile: string) => ({
+    kind: "listing" as const,
+    folder: null,
+    path: [],
+    items: [
+      { id: "folder", title: "Projects", url: null, icon: null, children: 4, parent: null },
+      {
+        id: "docs",
+        title: "Rust documentation",
+        url: "https://doc.rust-lang.org/",
+        icon: null,
+        children: 0,
+        parent: null,
+      },
+    ],
+  })),
   search: vi.fn(async (_query: string, _context: SearchContext) => true),
 }));
 vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
@@ -21,6 +40,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
     tabsBootstrap: async () => {},
+    tabsSplit: native.split,
     pagePermissionCardHost: async () => {},
     sidebarSetHidden: async () => {},
     sidebarSetWidth: async () => {},
@@ -55,24 +75,29 @@ vi.mock("$shared/ipc/bindings", async () => {
       cleanup: { running: false, error: null },
     }),
     webExtensionList: async () => ({ status: "ok", data: [] }),
-    bookmarkCall: async () => ({ kind: "listing", folder: null, path: [], items: [] }),
+    bookmarkCall: native.bookmarks,
     blockerStats: async () => ({ status: "ok", data: { today: 170, last7Days: 220, days: [] } }),
     timeCall: async () => ({ kind: "focus_days", days: [] }),
   });
 });
 
 afterEach(() => {
+  const notice = notices.notice();
+  if (notice) notices.dismiss(notice.id);
+  uiCommands.dispose();
   surface.dispose();
   tabs.dispose();
   preferences.dispose();
   vi.clearAllMocks();
   delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.reduceMotion;
 });
 
 let rev = 50;
 async function open(kind: "default" | "incognito") {
   await page.viewport(1240, 800);
   await preferences.init();
+  await uiCommands.init();
   await surface.init();
   await tabs.init();
   const version = revision(++rev);
@@ -103,6 +128,40 @@ async function open(kind: "default" | "incognito") {
   return screen;
 }
 
+test("note actions wait for a late native page event and stay in the requesting profile", async () => {
+  await open("default");
+  const { noteSession } = await import("$domain/notes");
+  const profile = "00000000000000000000000901";
+  const notes = noteSession(profile, "page")!;
+  const start = vi.spyOn(notes, "start").mockResolvedValue(undefined);
+  const create = vi.spyOn(notes, "create").mockResolvedValue(true);
+  const select = vi.spyOn(notes, "requestOpen").mockResolvedValue(undefined);
+  try {
+    emitNativeEvent("noteOpenRequested", { profile: "other", id: "foreign" });
+    expect(native.command).not.toHaveBeenCalledWith("browser.notes");
+    emitNativeEvent("uiCommand", "note.new");
+    await expect.poll(() => native.command.mock.calls.length).toBeGreaterThan(0);
+    expect(native.command).toHaveBeenCalledWith("browser.notes");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(create).not.toHaveBeenCalled();
+    emitNativeEvent("uiCommand", "browser.notes");
+    await expect.poll(() => create.mock.calls.length).toBe(1);
+    emitNativeEvent("uiCommand", "browser.return");
+    emitNativeEvent("noteOpenRequested", { profile, id: "note-7" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(select).not.toHaveBeenCalled();
+    emitNativeEvent("uiCommand", "browser.notes");
+    await expect.poll(() => select.mock.calls.length).toBe(1);
+    expect(select).toHaveBeenCalledWith("note-7");
+    expect(create).toHaveBeenCalledTimes(1);
+    emitNativeEvent("uiCommand", "browser.return");
+  } finally {
+    start.mockRestore();
+    create.mockRestore();
+    select.mockRestore();
+  }
+});
+
 test("the horizontal start page fits a compact desktop and dispatches native destinations", async () => {
   const screen = await open("default");
   const query = (selector: string) => screen.container.querySelector<HTMLElement>(selector)!;
@@ -132,18 +191,86 @@ test("the horizontal start page fits a compact desktop and dispatches native des
   }
   query(".links button[aria-haspopup]").click();
   expect(native.profiles).toHaveBeenCalledOnce();
-  query(".links button:first-child").click();
-  expect(native.command).toHaveBeenCalledWith("browser.history");
-  query(".links button:nth-child(2)").click();
-  expect(native.command).toHaveBeenCalledWith("browser.downloads");
-  query(".links button:nth-child(3)").click();
-  expect(native.command).toHaveBeenCalledWith("browser.extensions");
+  for (const name of ["History", "Downloads", "Bookmarks", "Extensions"]) {
+    const target = Array.from(query(".links").querySelectorAll("button")).find(
+      (button) => button.textContent.trim() === name,
+    )!;
+    target.click();
+    expect(native.command).toHaveBeenCalledWith(`browser.${name.toLowerCase()}`);
+  }
 });
 
 test("a private start page does not offer normal profile shortcuts or statistics", async () => {
   const screen = await open("incognito");
   expect(screen.container.querySelector(".newtab .links, .newtab .figures")).toBeNull();
   expect(screen.container.querySelector(".newtab .note")).not.toBeNull();
+  expect(screen.container.querySelector("[data-zephium-bookmarks-bar]")).toBeNull();
+  emitNativeEvent("uiCommand", "browser.bookmarks");
+  await expect.element(screen.getByText("Bookmarks are unavailable")).toBeVisible();
+  expect(native.bookmarks).not.toHaveBeenCalled();
+});
+
+test("the bookmarks toolbar opens an actor-confirmed, bounded page with a way back", async () => {
+  const screen = await open("default");
+  await screen.getByRole("button", { name: "Manage bookmarks" }).click();
+  expect(native.command).toHaveBeenCalledWith("browser.bookmarks");
+  expect(screen.container.querySelector(".bookmark-content")).toBeNull();
+  emitNativeEvent("uiCommand", "browser.bookmarks");
+  const heading = screen.getByRole("heading", { name: "Bookmarks", exact: true });
+  await expect.element(heading).toBeVisible();
+  const manager = screen.container.querySelector<HTMLElement>(".bookmark-content")!;
+  await expect.poll(() => manager.textContent).toContain("Rust documentation");
+  expect(screen.container.querySelector("[data-zephium-new-tab]")).toBeNull();
+  for (const width of [1240, 680]) {
+    await page.viewport(width, width === 680 ? 480 : 800);
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.dataset.theme = theme;
+      await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+      expect(manager.scrollWidth).toBeLessThanOrEqual(manager.clientWidth);
+      expect(manager.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight);
+      await page.elementLocator(screen.container).screenshot({
+        path: `../../../../../target/look/octane-bookmarks-${theme}-${width}.png`,
+      });
+    }
+  }
+  await screen.getByRole("button", { name: "Back to browsing" }).click();
+  expect(native.command).toHaveBeenCalledWith("browser.return");
+  emitNativeEvent("uiCommand", "browser.return");
+  await expect.element(screen.getByRole("combobox")).toBeVisible();
+  expect(screen.container.querySelectorAll("[data-zephium-new-tab]")).toHaveLength(1);
+});
+
+test("a split can be cancelled or completed without activating the other tab", async () => {
+  const screen = await open("default");
+  const prompt = () => screen.container.querySelector(".split-prompt");
+  emitNativeEvent("uiCommand", "split.choose");
+  await expect.poll(prompt).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(prompt).toBeNull();
+  expect(native.split).not.toHaveBeenCalled();
+  emitNativeEvent("uiCommand", "split.choose");
+  await expect.poll(prompt).not.toBeNull();
+  screen.container
+    .querySelector<HTMLButtonElement>('[data-zephium-tab-id="other"] .tab-open')!
+    .click();
+  expect(native.split).toHaveBeenCalledExactlyOnceWith("other");
+  expect(tabs.activeId()).toBe("blank");
+  await expect.poll(prompt).toBeNull();
+});
+
+test("reduced motion removes staggered delays and the toolbar can display feedback", async () => {
+  document.documentElement.dataset.reduceMotion = "true";
+  const screen = await open("default");
+  const toolbar = screen.container.querySelector<HTMLElement>(".horizon-chrome")!;
+  const before = toolbar.getBoundingClientRect().height;
+  notices.show("Link copied");
+  await expect.element(screen.getByText("Link copied")).toBeVisible();
+  expect(toolbar.getBoundingClientRect().height).toBe(before);
+  for (const selector of [".links", ".figure", ".notice"]) {
+    const style = getComputedStyle(screen.container.querySelector<HTMLElement>(selector)!);
+    expect(parseFloat(style.animationDelay)).toBe(0);
+    expect(parseFloat(style.animationDuration)).toBeLessThan(0.001);
+  }
 });
 
 test("suggestions stay on screen and Escape restores shortcuts at minimum size", async () => {

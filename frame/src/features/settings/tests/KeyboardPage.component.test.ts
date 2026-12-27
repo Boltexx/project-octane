@@ -4,6 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import "$styles/global.css";
 import type { KeymapEntry, LauncherTrigger } from "$shared/ipc/bindings";
 import { keymap } from "$domain/keymap";
+import { IS_MAC } from "$shared/platform";
 import KeyboardPage from "../components/sections/KeyboardPage.svelte";
 
 const entry = (id: string, title: string, accelerator: string | null, customized = false) =>
@@ -47,8 +48,8 @@ vi.mock("$shared/ipc/bindings", async () => {
 
 beforeEach(async () => {
   native.entries.mockResolvedValue([
-    entry("tab.new", "New Tab", "Cmd+T"),
-    entry("tab.close", "Close Tab", "Cmd+W"),
+    entry("tab.new", "New Tab", "CmdOrCtrl+T"),
+    entry("tab.close", "Close Tab", "CmdOrCtrl+W"),
     entry("page.print", "Print…", "Cmd+Shift+P", true),
   ]);
   await keymap.init();
@@ -64,19 +65,18 @@ test("records a shortcut, names a conflict, and takes the keys when asked", asyn
     .mockResolvedValueOnce({ kind: "applied" });
   const screen = await render(KeyboardPage);
   const newTab = screen.getByRole("button", { name: "Change the shortcut for New tab" });
-  await expect.element(newTab).toHaveTextContent("⌘T");
+  await expect.element(newTab).toHaveTextContent(IS_MAC ? "⌘T" : "CtrlT");
 
   await newTab.click();
   expect(native.record).toHaveBeenLastCalledWith(true);
-  await userEvent.keyboard("{Meta>}w{/Meta}");
-  await vi.waitFor(() =>
-    expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+KeyW", false),
-  );
+  const shortcut = IS_MAC ? "Cmd+KeyW" : "Ctrl+KeyW";
+  await userEvent.keyboard(IS_MAC ? "{Meta>}w{/Meta}" : "{Control>}w{/Control}");
+  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", shortcut, false));
   expect(native.record).toHaveBeenLastCalledWith(false);
   await expect.element(screen.getByText("Already used by Close tab.")).toBeVisible();
 
   await screen.getByRole("button", { name: "Use here" }).click();
-  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", "Cmd+KeyW", true));
+  await vi.waitFor(() => expect(native.bind).toHaveBeenLastCalledWith("tab.new", shortcut, true));
   await expect.element(screen.getByText("Already used by Close tab.")).not.toBeInTheDocument();
 
   document.documentElement.dataset.theme = "dark";

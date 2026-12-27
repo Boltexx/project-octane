@@ -384,7 +384,7 @@
     {@render search()}
   </div>
 
-  {#if topbar && !incognito && height >= 320}
+  {#if topbar && !incognito && height >= 340}
     <div class="links" style:top={`${page.field.y + page.field.h + (height < 490 ? 12 : 22)}px`}>
       <StartLinks />
     </div>
@@ -893,7 +893,7 @@
   /* The first new tab of a session waits for its sky, then the sky and
      what stands on it come up together. */
   .arriving :is(.sky, .mark, .greeting, .when, .control) {
-    transition: opacity 640ms var(--ease-out);
+    transition: opacity var(--motion-base) var(--ease-out);
   }
 
   .arriving:not([data-ready="true"]) :is(.sky, .mark, .greeting, .when, .control) {
@@ -904,15 +904,15 @@
      picture settles in as the window turns to the sky, and the name rises
      out of the dots into focus, with the time a beat behind it. */
   .entering .page {
-    animation: settle 320ms var(--ease-out) backwards;
+    animation: settle var(--motion-base) var(--ease-out) backwards;
   }
 
   .entering .mark {
-    animation: rise 720ms var(--ease-emphasized) 40ms backwards;
+    animation: rise var(--motion-slow) var(--ease-emphasized) backwards;
   }
 
-  .entering :is(.greeting, .when) {
-    animation: rise-after 640ms var(--ease-emphasized) 120ms backwards;
+  .entering :is(.greeting, .when, .links) {
+    animation: rise-after var(--motion-base) var(--ease-emphasized) 40ms backwards;
   }
 
   @keyframes settle {
@@ -924,15 +924,14 @@
   @keyframes rise {
     from {
       opacity: 0;
-      filter: blur(8px);
-      translate: 0 18px;
+      translate: 0 6px;
     }
   }
 
   @keyframes rise-after {
     from {
       opacity: 0;
-      translate: 0 10px;
+      translate: 0 4px;
     }
   }
 
@@ -959,7 +958,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .figure,
-    .entering :is(.page, .mark, .greeting, .when) {
+    .entering :is(.page, .mark, .greeting, .when, .links) {
       animation: none;
     }
 
@@ -970,7 +969,14 @@
   }
 
   :global(:root[data-reduce-motion="true"])
-    :is(.figure, .entering .page, .entering .mark, .entering .greeting, .entering .when) {
+    :is(
+      .figure,
+      .entering .page,
+      .entering .mark,
+      .entering .greeting,
+      .entering .when,
+      .entering .links
+    ) {
     animation: none;
   }
 

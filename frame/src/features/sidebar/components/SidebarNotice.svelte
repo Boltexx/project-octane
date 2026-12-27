@@ -9,6 +9,8 @@
   import * as notices from "$session/notice.svelte";
   import Icon from "$shared/ui/Icon";
 
+  let { compact = false }: { compact?: boolean } = $props();
+
   /** Long enough to read two words, short enough to never be in the way. */
   const LINGER = 1800;
   /** Matches the exit transition below. */
@@ -25,7 +27,8 @@
   let leaving = $state(false);
 
   $effect(() => {
-    if (current?.kind === "focus" || current?.kind === "download") return attention.hold();
+    if (!compact && (current?.kind === "focus" || current?.kind === "download"))
+      return attention.hold();
   });
 
   $effect(() => {
@@ -43,7 +46,7 @@
 
 {#if current}
   {#key current.id}
-    <div class="notice" class:leaving role="status">
+    <div class="notice" class:compact class:leaving role="status" title={current.text}>
       <span class="glyph" aria-hidden="true"><Icon icon={GLYPHS[current.kind]} size={15} /></span>
       <span class="text">{current.text}</span>
     </div>
@@ -61,7 +64,7 @@
     border-radius: var(--radius-row);
     background: var(--row-active);
     box-shadow: var(--row-rim);
-    animation: rise var(--motion-base) var(--ease-emphasized) both;
+    animation: rise var(--motion-base) var(--ease-emphasized) backwards;
   }
 
   .notice.leaving {
@@ -90,6 +93,24 @@
     font-weight: 500;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  .notice.compact {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 36%;
+    block-size: 28px;
+    border-radius: var(--radius-capsule);
+    margin: 0;
+    padding: 0 10px;
+    gap: 6px;
+    background: var(--color-fill);
+  }
+
+  .compact .glyph {
+    inline-size: 16px;
+    block-size: 16px;
+    background: transparent;
   }
 
   @keyframes rise {

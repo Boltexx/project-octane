@@ -6,6 +6,7 @@ import type {
   BookmarkView,
 } from "$shared/ipc/bindings";
 import { commands } from "$shared/ipc/bindings";
+import { saved } from "./reveal.svelte";
 
 const SEARCH_DEBOUNCE_MS = 160;
 /** An index past any folder's end: native places the bookmark last. */
@@ -26,6 +27,7 @@ export class BookmarksSession {
   highlighted = $state<string | null>(null);
 
   private reads = 0;
+  private stopped = false;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(profile: string) {
@@ -50,6 +52,7 @@ export class BookmarksSession {
 
   /** Applies a listing or results, unless a newer read has started since. */
   private async read(call: BookmarkCall) {
+    if (this.stopped) return;
     const read = ++this.reads;
     this.loading = true;
     const response = await this.call(call);
@@ -96,13 +99,15 @@ export class BookmarksSession {
       return;
     }
     const query = this.query;
+    this.loading = true;
     this.searchTimer = setTimeout(
       () => void this.read({ kind: "search", query }),
       SEARCH_DEBOUNCE_MS,
     );
   }
 
-  private refresh() {
+  refresh() {
+    clearTimeout(this.searchTimer);
     return this.searching
       ? this.read({ kind: "search", query: this.query })
       : this.read({ kind: "list", folder: this.folder });
@@ -110,13 +115,16 @@ export class BookmarksSession {
 
   /** A write either applies and the view is read again, or reports why not. */
   private async write(call: BookmarkCall): Promise<string | null | false> {
+    if (this.stopped) return false;
     const response = await this.call(call);
-    if (response.kind === "error") {
-      this.error = response.error;
+    if (response.kind !== "saved") {
+      this.error = response.kind === "error" ? response.error : "unavailable";
       return false;
     }
+    saved(this.profile);
+    if (this.stopped) return false;
     await this.refresh();
-    return response.kind === "saved" ? response.id : null;
+    return response.id;
   }
 
   rename(id: string, title: string) {
@@ -189,8 +197,8 @@ export class BookmarksSession {
   }
 
   /** Moves `id` to the end of `folder`. */
-  file(id: string, folder: string | null) {
-    if (id === folder || folder === this.folder) return Promise.resolve(null);
+  file(id: string, folder: string | null, current = this.folder) {
+    if (id === folder || folder === current) return Promise.resolve(null);
     return this.move(id, folder, APPEND);
   }
 
@@ -199,6 +207,7 @@ export class BookmarksSession {
   }
 
   stop() {
+    this.stopped = true;
     this.reads += 1;
     clearTimeout(this.searchTimer);
   }

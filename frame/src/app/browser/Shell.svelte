@@ -64,15 +64,6 @@
   import { IS_WINDOWS } from "$shared/platform";
   import { installChromeMenu } from "$shared/lib/chrome-menu";
   import { tabs } from "$domain/tabs";
-  /** New Note, from the menu or its shortcut: a note starts where notes are open. */
-  async function newNote() {
-    const profile = tabs.profile()?.id;
-    if (!profile) return;
-    const page = browserPage.currentPage() === "notes";
-    if (!page) toolHost.open("notes");
-    const { noteSession } = await import("$domain/notes");
-    await noteSession(profile, page ? "page" : "sidebar")?.create();
-  }
   // Settings opened from a page lands on the section that page asked for.
   function openSettings() {
     handleNativeSection("settings.section.newtab");
@@ -105,26 +96,38 @@
   );
   onMount(() => {
     let disposed = false;
+    let noteRequest = 0;
+    async function openNote(profile: string | undefined, id?: string) {
+      if (!profile || profile !== tabs.profile()?.id) return;
+      const request = ++noteRequest;
+      const page = topbar || browserPage.currentPage() === "notes";
+      if (!page) toolHost.open("notes");
+      else if (!(await browserPage.openConfirmed("notes"))) return;
+      const { noteSession } = await import("$domain/notes");
+      if (
+        disposed ||
+        request !== noteRequest ||
+        tabs.profile()?.id !== profile ||
+        (page && browserPage.currentPage() !== "notes")
+      )
+        return;
+      const session = noteSession(profile, page ? "page" : "sidebar");
+      if (id !== undefined) await session?.requestOpen(id);
+      else await session?.create();
+    }
     let stop: (() => void) | undefined;
     void events.uiCommand
       .listen((event) => {
-        if (event.payload === "note.new") void newNote();
+        if (event.payload === "note.new") void openNote(tabs.profile()?.id);
         else handleNativeSection(event.payload);
       })
       .then((unsubscribe) => {
         if (disposed) unsubscribe();
         else stop = unsubscribe;
       });
-    // A note chosen in the launcher opens where notes already are: the page
-    // if it is showing, the sidebar otherwise.
+    // Keep a launcher result in the window and profile it was selected in.
     const noteListener = events.noteOpenRequested.listen(({ payload: { profile, id } }) => {
-      if (profile !== tabs.profile()?.id) return;
-      const page = browserPage.currentPage() === "notes";
-      if (!page) toolHost.open("notes");
-      void import("$domain/notes").then(async ({ noteSession }) => {
-        if (disposed || tabs.profile()?.id !== profile) return;
-        await noteSession(profile, page ? "page" : "sidebar")?.requestOpen(id);
-      });
+      void openNote(profile, id);
     });
     return () => {
       disposed = true;
@@ -132,7 +135,40 @@
       void noteListener.then((stop) => stop());
     };
   });
-  let splitting = $state(false);
+  let splitOrigin = $state.raw<{ tab: string; profile: string; space: string | null } | null>(null);
+  let splitting = $derived(splitOrigin !== null);
+  function cancelSplit() {
+    splitOrigin = null;
+  }
+  function chooseSplit() {
+    const tab = tabs.activeId();
+    const profile = tabs.profile()?.id;
+    if (splitting || !tab || !profile || tabs.tabs().length < 2) return cancelSplit();
+    splitOrigin = { tab, profile, space: tabs.activeSpaceId() };
+  }
+  // A split selection belongs to this tab, profile and space only.
+  $effect(() => {
+    if (!splitOrigin) return;
+    if (
+      tabs.activeId() !== splitOrigin.tab ||
+      tabs.profile()?.id !== splitOrigin.profile ||
+      tabs.activeSpaceId() !== splitOrigin.space ||
+      browserPage.currentPage() !== null ||
+      tabs.tabs().length < 2
+    ) {
+      cancelSplit();
+      return;
+    }
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      cancelSplit();
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    // The address and new-tab search inputs otherwise consume Escape first.
+    window.addEventListener("keydown", cancel, true);
+    return () => window.removeEventListener("keydown", cancel, true);
+  });
   let inWork = $derived(browserPage.currentPage() === "work");
   // Settings stands beside the rail the way a tool panel does.
   let paneled = $derived(
@@ -229,7 +265,7 @@
     if (command.seq === 0 || command.seq === handledCommand) return;
     handledCommand = command.seq;
     untrack(() => {
-      if (command.id === "split.choose") splitting = true;
+      if (command.id === "split.choose") chooseSplit();
       if (command.id === "tab.copyLink") void tabs.copyMenuTargetLink().then(linkCopied);
       if (command.id === "page.copyLink") void tabs.copyActiveLink().then(linkCopied);
       if (command.id === "tab.clearSiteData") clearRequest.ask(tabs.takeMenuTargetUrl());
@@ -314,8 +350,8 @@
   });
   function selectTab(id: string) {
     if (splitting) {
-      tabs.split(id);
-      splitting = false;
+      if (id !== tabs.activeId() && tabs.tabs().some((tab) => tab.id === id)) tabs.split(id);
+      cancelSplit();
       return;
     }
     // In Work a tab opens over the canvas; the work stays where it is.
@@ -346,9 +382,10 @@
   data-private={incognito || undefined}
 >
   {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
-  {#if topbar}<TopChrome>
+  {#if topbar}<TopChrome {splitting} onSelect={selectTab} oncancelSplit={cancelSplit}>
       {#snippet footer()}
         {#if incognito}<PrivateBar compact />{:else}<PrivateReturn compact />{/if}
+        {#if !splitting}<SidebarNotice compact />{/if}
       {/snippet}
     </TopChrome>
   {:else}<Sidebar
@@ -652,7 +689,9 @@
                   loadingLabel={m.surface_loading()}
                   failureLabel={m.surface_render_failed()}
                   retryLabel={m.surface_retry()}
-                  >{#snippet children(View)}<View kind="downloads" />{/snippet}</LazyView
+                  >{#snippet children(View)}<View
+                      kind={browserPage.currentPage() === "bookmarks" ? "bookmarks" : "downloads"}
+                    />{/snippet}</LazyView
                 >{/if}
             </RenderBoundary>
           </div>{/key}

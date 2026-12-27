@@ -4,6 +4,7 @@
     ArrowLeft02Icon,
     ArrowRight02Icon,
     BookmarkAdd02Icon,
+    Cancel01Icon,
     Download01Icon,
     EllipsisIcon,
     IncognitoIcon,
@@ -31,14 +32,25 @@
   import WindowControls from "$shared/ui/WindowControls";
   import type { Snippet } from "svelte";
 
-  let { footer }: { footer: Snippet } = $props();
+  let {
+    footer,
+    splitting = false,
+    onSelect = tabs.activate,
+    oncancelSplit,
+  }: {
+    footer: Snippet;
+    splitting?: boolean;
+    onSelect?: (id: string) => void;
+    oncancelSplit?: () => void;
+  } = $props();
   let active = $derived(tabs.activeTab());
   let profile = $derived(tabs.profile());
   let privateProfile = $derived(profile?.kind === "incognito");
   let protection = $derived(blocker.status());
   let site = $derived(protection.site);
+  let internalPage = $derived(surface.currentPage() !== null);
   let isPage = $derived(
-    surface.currentPage() === null &&
+    !internalPage &&
       (active?.content ?? "web") === "web" &&
       active?.url !== null &&
       active?.url !== undefined,
@@ -46,8 +58,14 @@
   let lights = $derived(IS_MAC && !fullscreen());
 
   function openHistory(forward: boolean, anchor: DOMRect) {
+    if (internalPage) return;
     const id = tabs.activeId();
     if (id !== null) void commands.historyMenuPopup(id, forward, anchor.left, anchor.bottom);
+  }
+
+  function back() {
+    if (internalPage) void surface.close();
+    else tabs.backActive();
   }
 
   function openChromeMenu(anchor: DOMRect) {
@@ -83,7 +101,7 @@
     style:padding-inline-start={lights ? "var(--traffic-light-inset)" : "0px"}
     style:padding-inline-end={IS_WINDOWS ? "138px" : "8px"}
   >
-    <TabStrip onSelect={tabs.activate} />
+    <TabStrip {onSelect} {splitting} />
   </div>
 
   <div class="chrome-toolbar" role="toolbar" aria-label={m.ui_navigation()}>
@@ -94,9 +112,9 @@
         shape="circle"
         buttonSize={30}
         size={17}
-        disabled={active?.can_go_back !== true}
-        onclick={tabs.backActive}
-        onmenu={(rect) => openHistory(false, rect)}
+        disabled={!internalPage && active?.can_go_back !== true}
+        onclick={back}
+        onmenu={internalPage ? undefined : (rect) => openHistory(false, rect)}
       />
       <IconButton
         icon={ArrowRight02Icon}
@@ -104,9 +122,9 @@
         shape="circle"
         buttonSize={30}
         size={17}
-        disabled={active?.can_go_forward !== true}
+        disabled={internalPage || active?.can_go_forward !== true}
         onclick={tabs.forwardActive}
-        onmenu={(rect) => openHistory(true, rect)}
+        onmenu={internalPage ? undefined : (rect) => openHistory(true, rect)}
       />
       <IconButton
         icon={Refresh01Icon}
@@ -114,7 +132,7 @@
         shape="circle"
         buttonSize={30}
         size={17}
-        disabled={active === undefined}
+        disabled={internalPage || active === undefined}
         onclick={tabs.reloadActive}
       />
     </div>
@@ -141,7 +159,7 @@
         data-extension-controls
       >
         <StoreInstallRail />
-        <PinnedExtensions />
+        {#if !internalPage}<PinnedExtensions />{/if}
         <IconButton
           icon={PuzzleIcon}
           label={m.webext_manage()}
@@ -198,7 +216,20 @@
 
   <div class="chrome-footer">
     {@render footer()}
-    {#if !privateProfile}<BookmarksBar profile={profile?.id ?? null} />{/if}
+    {#if splitting}
+      <div class="split-prompt">
+        <span role="status">{m.choose_split()}</span>
+        <IconButton
+          icon={Cancel01Icon}
+          label={m.action_cancel()}
+          shape="circle"
+          buttonSize={26}
+          onclick={oncancelSplit}
+        />
+      </div>
+    {:else if !privateProfile}
+      <BookmarksBar profile={profile?.id ?? null} onmanage={() => void surface.open("bookmarks")} />
+    {/if}
     {#if !IS_MAC && !IS_WINDOWS}<WindowControls />{/if}
   </div>
   {#if profile?.id}<DownloadStatus profile={profile.id} onopen={openDownloads} chrome />{/if}
@@ -291,6 +322,7 @@
   }
 
   .profile-switcher:focus-visible {
+    outline: 2px solid var(--color-ring);
     outline-offset: 0;
   }
 
@@ -325,6 +357,27 @@
     padding-inline: 6px;
   }
 
+  .split-prompt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1;
+    min-inline-size: 0;
+    padding-inline: 12px 2px;
+    gap: 6px;
+    border-radius: var(--radius-capsule);
+    background: var(--color-fill);
+    font-size: var(--text-label);
+    font-weight: 500;
+    line-height: 16px;
+  }
+
+  .split-prompt span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   :global(.chrome-address form) {
     flex: 1;
     width: 100%;
@@ -342,7 +395,7 @@
     gap: 6px;
   }
 
-  @media (width <= 720px) {
+  @media (width <= 780px) {
     .chrome-toolbar {
       gap: 2px;
       padding-inline: 4px;
@@ -366,13 +419,8 @@
 
   @media (forced-colors: active) {
     .horizon-chrome {
-      border: 1px solid CanvasText;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .horizon-chrome {
-      scroll-behavior: auto;
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
     }
   }
 </style>

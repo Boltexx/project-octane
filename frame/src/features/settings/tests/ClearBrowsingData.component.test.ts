@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import ClearBrowsingData from "../components/ClearBrowsingData.svelte";
 
 const native = vi.hoisted(() => ({ call: vi.fn() }));
@@ -61,6 +61,12 @@ test("every time range is offered", async () => {
   await dialog.getByLabelText("Time range").click();
   for (const name of ["Last hour", "Last 24 hours", "Last 7 days", "Last 4 weeks", "All time"])
     await expect.element(page.getByRole("option", { name })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("option", { name: "All time" })).not.toBeInTheDocument();
+  await expect.element(dialog.getByLabelText("Time range")).toHaveTextContent("Last hour");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(native.call).not.toHaveBeenCalled();
 });
 
 test("nothing chosen leaves nothing to clear", async () => {

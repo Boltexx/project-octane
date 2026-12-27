@@ -779,8 +779,7 @@ fn destination(tool: ToolKind) -> &'static str {
         ToolKind::Tasks => "browser.tasks",
         ToolKind::History => "browser.history",
         ToolKind::Downloads => "browser.downloads",
-        // Bookmarks have no full page; the browser opens its panel.
-        ToolKind::Bookmarks => "tool.bookmarks",
+        ToolKind::Bookmarks => "browser.bookmarks",
         ToolKind::Ai => "tool.ai",
         ToolKind::Time => "browser.time",
     }

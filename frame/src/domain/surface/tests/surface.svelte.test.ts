@@ -39,6 +39,37 @@ describe("browser destination failures", () => {
     expect(page.navigationFailed()).toBe(false);
     page.dispose();
   });
+  it("waits for the destination even if command settlement arrives first", async () => {
+    const page = await import("../surface.svelte");
+    await page.init();
+    harness.run.mockResolvedValue({ accepted: true, operation_id: null });
+    const ready = vi.fn();
+    const opening = page.openConfirmed("notes").then(ready);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ready).not.toHaveBeenCalled();
+    harness.listener?.({ payload: "browser.notes" });
+    await opening;
+    expect(ready).toHaveBeenCalledExactlyOnceWith(true);
+    expect(page.currentPage()).toBe("notes");
+    await expect(page.openConfirmed("notes")).resolves.toBe(true);
+    expect(harness.run).toHaveBeenCalledExactlyOnceWith("browser.notes");
+    page.dispose();
+  });
+  it("abandons pending work on rejection, superseding navigation, return and disposal", async () => {
+    const page = await import("../surface.svelte");
+    await page.init();
+    harness.run.mockResolvedValue({ accepted: false, operation_id: null });
+    await expect(page.openConfirmed("notes")).resolves.toBe(false);
+    harness.run.mockResolvedValue({ accepted: true, operation_id: null });
+    const first = page.openConfirmed("notes");
+    const second = page.openConfirmed("bookmarks");
+    await expect(first).resolves.toBe(false);
+    harness.listener?.({ payload: "browser.return" });
+    await expect(second).resolves.toBe(false);
+    const closing = page.openConfirmed("notes");
+    page.dispose();
+    await expect(closing).resolves.toBe(false);
+  });
   it("does not replace a newer successful navigation with an old rejection", async () => {
     const page = await import("../surface.svelte");
     await page.init();

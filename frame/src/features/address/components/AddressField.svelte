@@ -154,6 +154,9 @@
    *  sidebar-wide field cannot show; a click edits it here. False where
    *  there is no page to edit and the field takes the typing. */
   function editInLauncher(): boolean {
+    // The full-width field can edit in place. If the page WebView owns
+    // keyboard focus, a DOM focus() alone cannot transfer it to chrome.
+    if (topbar && document.hasFocus() && surface.currentPage() === null) return false;
     const tab = tabs.activeTab();
     const url = failedUrl ?? tab?.url;
     if (!tab || !url || (tab.content ?? "web") !== "web") return false;
@@ -163,10 +166,13 @@
     return true;
   }
 
+  let handledFocus = untrack(() => ui.uiCommand().seq);
   $effect(() => {
     const command = ui.uiCommand();
-    if (command.seq === 0 || command.id !== "url.focus" || input === undefined) return;
+    if (command.seq === handledFocus || command.id !== "url.focus" || input === undefined) return;
+    handledFocus = command.seq;
     if (untrack(editInLauncher)) return;
+    if (topbar) untrack(find.hide);
     input.focus();
     input.select();
   });
@@ -211,19 +217,19 @@
   function beginEditing() {
     // Keep the resting chrome quiet while preserving the complete location
     // when the user explicitly enters edit mode.
-    const from = textStart();
+    const from = topbar ? null : textStart();
     draft = editingAddress(failedUrl ?? activeUrl) || value;
     editing = true;
     flushSync();
     input.select();
-    slide(from);
+    if (from !== null) slide(from);
   }
 
   function endEditing() {
-    const from = textStart();
+    const from = topbar ? null : textStart();
     editing = false;
     flushSync();
-    slide(from);
+    if (from !== null) slide(from);
   }
 
   let ruler: CanvasRenderingContext2D | null = null;
@@ -533,6 +539,10 @@
 
   .address-warning {
     color: var(--color-danger);
+  }
+
+  .address-glyph {
+    transition: color var(--motion-fast) var(--ease-out);
   }
 
   .topbar-field:focus-within .address-glyph {
