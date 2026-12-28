@@ -59,6 +59,7 @@ const TITLES: Record<string, () => string> = {
   "browser.tasks": m.command_browser_tasks,
   "browser.notes": m.command_browser_notes,
   "settings.shortcuts": m.command_settings_shortcuts,
+  "settings.performance": m.monitor_title,
   "tab.select.last": m.command_tab_select_last,
   "work.dictate": m.command_work_dictate,
   "theme.system": m.command_theme_system,

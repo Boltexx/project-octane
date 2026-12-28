@@ -18,6 +18,7 @@ vi.mock("$shared/ipc/bindings", async () => {
   const { entry, models } = await import("$shared/testing/work-models");
   const known: Record<string, (...args: never[]) => Promise<unknown>> = {
     settingGet: async (key: string) => native.settings[key] ?? null,
+    settingsSnapshot: async () => ({ ...native.settings }),
     accountGet: async () => ({
       account: accountFixture({ signed_in: true, email: "ada@example.com", plan: "pro" }),
       fault: null,

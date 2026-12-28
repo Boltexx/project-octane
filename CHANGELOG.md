@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - Windows performance and installation
+
+- Open Task Manager with Shift+Esc or Tools → Task Manager. See private memory and CPU by Octane and WebView2 process and tab states for the current profile.
+- Let Windows release idle tab views after the configured delay. Protect active panes, pinned tabs, media, capture, exempt sites, private sessions and edited documents from automatic unloading.
+- Load browser preferences in one request. Update changed tabs without rebuilding the entire strip, and reduce layout work when only one WebView2 pane is visible.
+- Install for the current Windows user with the Czech x64 MSI. The Start menu shortcut uses the existing Octane identity and the application continues to use the original profile directory.
+
 ## 1.3.1 - Fixed Windows controls
 
 - Keep Minimize, Maximize or Restore, and Close visible beside the horizontal tabs. Moving the pointer to or away from the top edge leaves web pages and split views in place.

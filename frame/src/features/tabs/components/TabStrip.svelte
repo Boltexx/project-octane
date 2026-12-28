@@ -12,33 +12,30 @@
 
   let { onSelect, splitting = false }: { onSelect: (id: string) => void; splitting?: boolean } =
     $props();
-  let entries = $derived(tabs.tabs());
+  let entries = $derived(tabs.tabRows());
   let activeId = $derived(tabs.activeId());
-  let closable = $derived(
-    new Set(entries.filter((tab) => !tabs.loneNewTab(tab.id)).map((tab) => tab.id)),
-  );
+  let closable = $derived(entries.length !== 1 || !tabs.loneNewTab(entries[0]!.id));
   let list: HTMLUListElement;
   let width = $state(0);
-  const shape = $derived(entries.map((tab) => tab.id).join(" "));
   const motion = new ListMotion({ enter: () => "grow" });
 
   // Only edits to a previously visible strip get motion. Never put a fading
   // row into an overflowing strip, where it could extend the scroll range.
   $effect.pre(() => {
-    void shape;
+    void entries;
     untrack(() => {
       if (list?.childElementCount && list.scrollWidth <= list.clientWidth) motion.capture(list);
     });
   });
   $effect(() => {
-    void shape;
+    void entries;
     untrack(() => motion.play(list.scrollWidth <= list.clientWidth ? list : undefined));
   });
 
   // Reconcile geometry after a selection or resize. Title/loading updates
   // must not pull the strip back while someone scrolls to another tab.
   $effect(() => {
-    void shape;
+    void entries;
     if (!activeId || !width || list.scrollWidth <= width) return;
     const current = list.querySelector<HTMLElement>('[data-zephium-tab-id][data-selected="true"]');
     current?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
@@ -124,14 +121,14 @@
   data-close-buttons={preferences.value("tabs.close-button")}
 >
   <ul class="chrome-tab-list" role="list" bind:this={list} bind:clientWidth={width}>
-    {#each entries as tab, index (tab.id)}
+    {#each entries as row, index (row.id)}
       <TabRow
         cascade={index}
         topbar
-        {tab}
-        active={tab.id === activeId}
-        closable={closable.has(tab.id)}
-        splitCandidate={splitting && tab.id !== activeId}
+        tab={row.tab}
+        active={row.id === activeId}
+        {closable}
+        splitCandidate={splitting && row.id !== activeId}
         class="chrome-tab"
         {onSelect}
         onClose={tabs.close}

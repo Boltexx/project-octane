@@ -44,6 +44,7 @@ export function handleNativeSection(id: string) {
       "account",
       "about",
       "shortcuts",
+      "performance",
       "sites",
       "privacy",
     ].includes(section)

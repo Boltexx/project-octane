@@ -1,5 +1,236 @@
 use super::*;
 
+fn lifecycle(shell: &mut Shell) -> crate::TabLifecycle {
+    let (reply, result) = sync_channel(1);
+    shell.handle(Command::TabLifecycle { reply });
+    result.try_recv().unwrap().unwrap()
+}
+
+#[test]
+fn sleep_preferences_replace_the_only_idle_timer_and_wake_sleepers_when_disabled() {
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "first.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "second.example");
+    let queue = CommandQueue::new();
+    shell.self_queue = Some(queue.clone());
+    let deadline = || queue.inner.timer_state.lock().unwrap().dormancy_deadline;
+    let set = |key: &str, value: &str| Command::SetAppSetting {
+        key: key.into(),
+        value: value.into(),
+    };
+    for (mode, warm, pressure) in [
+        ("save-memory", 2, 12),
+        ("keep-ready", 10, 28),
+        ("balanced", 2, 24),
+    ] {
+        shell.handle(set("performance.memory", mode));
+        assert_eq!(shell.residency.warm_view_limit, warm);
+        assert_eq!(shell.residency.live_view_pressure_limit, pressure);
+    }
+    for minutes in [5, 15, 30, 60] {
+        shell.handle(set("performance.after", &minutes.to_string()));
+        assert_eq!(
+            shell.residency.discard_idle_min,
+            std::time::Duration::from_secs(minutes * 60)
+        );
+        assert_eq!(
+            deadline(),
+            Some(shell.residency.inactive_since[&first] + std::time::Duration::from_secs(30))
+        );
+    }
+    shell.handle(set("performance.sleep", "false"));
+    assert_eq!(deadline(), None);
+    shell.handle(set("performance.sleep", "true"));
+    assert!(deadline().is_some());
+    shell.residency.dormant_min = std::time::Duration::ZERO;
+    shell.handle(Command::Tick);
+    assert_eq!(deadline(), None);
+    assert_eq!(lifecycle(&mut shell).sleeping, 1);
+    shell.handle(set("performance.sleep", "false"));
+    assert_eq!(lifecycle(&mut shell).sleeping, 0);
+    assert_eq!(deadline(), None);
+}
+
+#[test]
+fn lifecycle_counts_are_read_only_and_exclude_other_profiles_and_empty_tabs() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let profile = shell.windows.focused().unwrap().profile;
+    let empty = crate::TabLifecycle {
+        profile,
+        resident: 0,
+        sleeping: 0,
+        unloaded: 0,
+        protected: 0,
+    };
+    assert_eq!(lifecycle(&mut shell), empty);
+    navigate_and_commit(&mut shell, active_id(&screen), "regular.example");
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = shell.windows.focused().unwrap().profile;
+    assert_ne!(profile, private);
+    assert_eq!(
+        lifecycle(&mut shell),
+        crate::TabLifecycle {
+            profile: private,
+            ..empty
+        }
+    );
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "first.private.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "second.private.example");
+    shell.residency.dormant_min = std::time::Duration::ZERO;
+    shell.residency.live_view_pressure_limit = 1;
+    shell.handle(Command::Tick);
+    let before = engine.calls();
+    assert_eq!(
+        lifecycle(&mut shell),
+        crate::TabLifecycle {
+            profile: private,
+            resident: 1,
+            sleeping: 1,
+            protected: 2,
+            ..empty
+        }
+    );
+    assert_eq!(engine.calls(), before);
+    assert!(!shell.residency.discard_probes.contains_key(&first));
+    shell.handle(Command::Run("window.showRegular".into()));
+    assert_eq!(
+        lifecycle(&mut shell),
+        crate::TabLifecycle {
+            resident: 1,
+            protected: 1,
+            ..empty
+        }
+    );
+}
+
+#[test]
+fn pinning_wakes_a_tab_and_cancels_pending_discard_even_under_pressure() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "pinned.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "active.example");
+    shell.residency.dormant_min = std::time::Duration::ZERO;
+    shell.handle(Command::Tick);
+    assert_eq!(lifecycle(&mut shell).sleeping, 1);
+    let pin = |essential| Command::SetTabEssential {
+        id: first,
+        essential,
+        before: None,
+    };
+    shell.handle(pin(true));
+    assert_eq!(lifecycle(&mut shell).sleeping, 0);
+    shell.residency.live_view_pressure_limit = 1;
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.is_empty());
+    shell.handle(pin(false));
+    let (id, probe) = first_probing_discard(&shell);
+    assert_eq!(id, first);
+    shell.handle(pin(true));
+    shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+        id,
+        probe,
+        can_discard: true,
+    }));
+    assert!(shell.residency.discard_probes.is_empty());
+    assert_eq!(lifecycle(&mut shell).protected, 2);
+    assert!(!engine
+        .calls()
+        .iter()
+        .any(|call| call.starts_with("discard ")));
+}
+
+#[test]
+fn an_internal_tool_keeps_the_selected_split_ready_for_back() {
+    let (mut shell, _, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "left.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "right.example");
+    shell.handle(Command::SplitWith {
+        other: first,
+        axis: Axis::Row,
+    });
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    shell.residency.dormant_min = std::time::Duration::ZERO;
+    shell.residency.live_view_pressure_limit = 1;
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.is_empty());
+    assert_eq!(lifecycle(&mut shell).protected, 2);
+    assert_eq!(lifecycle(&mut shell).sleeping, 0);
+}
+
+#[test]
+fn webview2_sleep_respects_the_discard_grace_and_never_retires_an_unsafe_document() {
+    use std::sync::atomic::Ordering;
+    for (available, safe) in [(true, true), (true, false), (false, false)] {
+        let (mut shell, engine, screen) = setup();
+        engine.suspends_hidden_views.store(true, Ordering::Release);
+        engine
+            .reject_discard_probe
+            .store(!available, Ordering::Release);
+        shell.handle(Command::Bootstrap);
+        let first = active_id(&screen);
+        navigate_and_commit(&mut shell, first, "form.example");
+        shell.handle(Command::Open);
+        navigate_and_commit(&mut shell, active_id(&screen), "active.example");
+        shell.residency.warm_view_limit = 0;
+        shell.residency.dormant_min = std::time::Duration::ZERO;
+        shell.handle(Command::Tick);
+        assert_eq!(lifecycle(&mut shell).sleeping, 1);
+        assert!(shell.residency.discard_probes.is_empty());
+        shell.residency.discard_idle_min = std::time::Duration::ZERO;
+        shell.handle(Command::Tick);
+        let calls = engine.calls();
+        let resume = calls.iter().position(|call| call == "dormant ").unwrap();
+        let query = calls
+            .iter()
+            .position(|call| call.starts_with("probe-discard "))
+            .unwrap();
+        assert!(resume < query);
+        if available {
+            let (id, probe) = first_probing_discard(&shell);
+            assert_eq!(id, first);
+            if safe {
+                acknowledge_safe_discard(&mut shell, id, probe);
+                assert_eq!(lifecycle(&mut shell).unloaded, 1);
+                shell.handle(Command::Activate(first));
+                assert!(shell.items.tab(first).unwrap().has_view());
+                continue;
+            }
+            shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+                id,
+                probe,
+                can_discard: false,
+            }));
+        }
+        assert_eq!(lifecycle(&mut shell).sleeping, 1);
+        shell.residency.discard_protected_until.clear();
+        shell.handle(Command::Tick);
+        assert!(shell.items.tab(first).unwrap().has_view());
+        assert!(!engine
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("discard ")));
+        assert_eq!(
+            engine
+                .calls()
+                .iter()
+                .filter(|call| call.starts_with("probe-discard "))
+                .count(),
+            1
+        );
+    }
+}
+
 #[test]
 fn final_discard_veto_preserves_view_and_replays_latest_foreground_navigation() {
     let (mut shell, engine, screen) = setup();

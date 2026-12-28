@@ -411,6 +411,15 @@ export const commands = {
 	 */
 	sitePermissionSet: (origin: string, kind: SitePermissionKindView, decision: "allow" | "block" | null) => __TAURI_INVOKE<OperationAdmission>("site_permission_set", { origin, kind, decision }),
 	blockerStatus: () => typedError<BlockerStatusView, null>(__TAURI_INVOKE("blocker_status")),
+	browserResources: (profile: string) => __TAURI_INVOKE<{
+	profile: string,
+	resident: number,
+	sleeping: number,
+	unloaded: number,
+	protected: number,
+	processes: BrowserProcessUsage[],
+	partial: boolean,
+} | null>("browser_resources", { profile }),
 	blockerStats: (profile: string) => typedError<BlockerStatsView, null>(__TAURI_INVOKE("blocker_stats", { profile })),
 	blockerSetEnabled: (enabled: boolean) => __TAURI_INVOKE<OperationAdmission>("blocker_set_enabled", { enabled }),
 	blockerSiteChange: (context: BlockerSiteContext, action: BlockerSiteAction) => __TAURI_INVOKE<OperationAdmission>("blocker_site_change", { context, action }),
@@ -512,6 +521,7 @@ export const commands = {
 } | null>("launcher_set_double_tap", { mode }),
 	launcherOpenAccessibility: () => __TAURI_INVOKE<void>("launcher_open_accessibility"),
 	settingGet: (key: string) => __TAURI_INVOKE<string | null>("setting_get", { key }),
+	settingsSnapshot: () => __TAURI_INVOKE<{ [key in string]: string }>("settings_snapshot"),
 	settingSet: (key: string, value: string) => __TAURI_INVOKE<OperationAdmission>("setting_set", { key, value }),
 	windowsDiagnosticsSettings: () => __TAURI_INVOKE<boolean>("windows_diagnostics_settings"),
 	/**  None identifies a local launch-read fallback to ON, separate from Windows policy. */
@@ -1232,6 +1242,23 @@ export type BrowserCredentialCapabilityView = {
 };
 
 export type BrowserPasskeyAuthorizationView = "authorized" | "denied" | "not_determined" | "entitlement_required" | "unknown" | "unavailable" | "unsupported";
+
+export type BrowserProcessUsage = {
+	pid: number,
+	host: boolean,
+	memory_mib: number | null,
+	cpu_percent: number | null,
+};
+
+export type BrowserResources = {
+	profile: string,
+	resident: number,
+	sleeping: number,
+	unloaded: number,
+	protected: number,
+	processes: BrowserProcessUsage[],
+	partial: boolean,
+};
 
 /**
  *  One request from the browsing data surfaces: clearing what a profile's

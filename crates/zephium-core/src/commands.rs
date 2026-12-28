@@ -438,6 +438,13 @@ pub const REGISTRY: &[CommandSpec] = &[
     command("browser.tasks", "Show All Tasks", Keys::NONE, Group::Window),
     command("browser.notes", "Show All Notes", Keys::NONE, Group::Window),
     command("browser.time", "Show Time", Keys::NONE, Group::Window),
+    #[cfg(target_os = "windows")]
+    command(
+        "settings.performance",
+        "Task Manager",
+        other_only("Shift+Escape"),
+        Group::Window,
+    ),
     command(
         "settings.shortcuts",
         "Keyboard Shortcuts",
@@ -1000,6 +1007,15 @@ mod tests {
             validate_binding_on(&resolved, "tab.new", Some("Alt+Left"), Platform::Other),
             Ok(Some("Alt+Left".into()))
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shift_escape_opens_the_windows_task_manager_page() {
+        let binding = get("settings.performance").unwrap().default_accelerator();
+        assert_eq!(binding, Some("Shift+Escape"));
+        assert!(Accelerator::parse(binding.unwrap(), Platform::Other).is_some());
+        assert_eq!(feature_of("settings.performance"), None);
     }
 
     #[test]

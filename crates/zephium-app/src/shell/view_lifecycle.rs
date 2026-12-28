@@ -83,6 +83,9 @@ pub(super) struct ResidencyState {
     pub(super) next_discard_probe: u64,
     pub(super) discard_probes: std::collections::HashMap<ItemId, PendingDiscardProbe>,
     pub(super) discard_protected_until: std::collections::HashMap<ItemId, std::time::Instant>,
+    // Do not repeatedly wake the same suspended document to recheck unsaved
+    // input. A new foreground visit or real memory pressure can retry.
+    declined_while_idle: std::collections::HashSet<ItemId>,
 }
 
 impl Default for ResidencyState {
@@ -113,6 +116,7 @@ impl Default for ResidencyState {
             next_discard_probe: 0,
             discard_probes: std::collections::HashMap::new(),
             discard_protected_until: std::collections::HashMap::new(),
+            declined_while_idle: std::collections::HashSet::new(),
         }
     }
 }
@@ -207,6 +211,48 @@ pub(super) struct CrashState {
 }
 
 impl Shell {
+    pub(super) fn tab_lifecycle(&self) -> Option<crate::TabLifecycle> {
+        let profile = self.windows.focused()?.profile;
+        if self.profile_deletion_quarantines(profile) {
+            return None;
+        }
+        let protected = self.discard_protected_leaves();
+        let mut counts = crate::TabLifecycle {
+            profile,
+            resident: 0,
+            sleeping: 0,
+            unloaded: 0,
+            protected: 0,
+        };
+        for space in self.spaces.of(profile) {
+            for id in self.keyboard_tabs(space) {
+                let Some(tab) = self.items.tab(id) else {
+                    continue;
+                };
+                if tab.content != zephium_core::item::TabContent::Web || tab.url.is_none() {
+                    continue;
+                }
+                if !tab.has_view() {
+                    counts.unloaded += 1;
+                    continue;
+                }
+                if self.residency.dormant_sent.binary_search(&id).is_ok() {
+                    counts.sleeping += 1;
+                } else {
+                    counts.resident += 1;
+                }
+                if protected.contains(&id)
+                    || self.prevents_discard(id)
+                    || self.residency.discard_protected_until.contains_key(&id)
+                    || self.residency.declined_while_idle.contains(&id)
+                {
+                    counts.protected += 1;
+                }
+            }
+        }
+        Some(counts)
+    }
+
     pub(super) fn apply_performance_setting(&mut self, key: &str, value: &str) {
         if key.starts_with("performance.") {
             self.residency.apply_setting(key, value);
@@ -254,6 +300,47 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|(_, state)| state.is_capturing())
         }) || self.media.get(id).is_some_and(|media| media.in_pip)
+    }
+
+    /// Only ordinary web tabs may sleep. Favorites and the contents of
+    /// pinned folders inherit the same keep-awake guarantee as pinned tabs.
+    fn prevents_sleep(&self, id: ItemId) -> bool {
+        // Settings and other full-window tools temporarily cover the user's
+        // selection. Back should uncover the very same page or split.
+        if self.window_visible
+            && self.active_browser_page().is_some()
+            && self.windows.focused().is_some_and(|window| {
+                window.mode == layout::Mode::TopBar
+                    && window.active.is_some_and(|active| {
+                        active == id
+                            || window
+                                .splits
+                                .as_ref()
+                                .is_some_and(|tree| tree.contains(active) && tree.contains(id))
+                    })
+            })
+        {
+            return true;
+        }
+        !matches!(
+            self.items.get(id).map(|item| item.placement),
+            Some(Placement::Space {
+                section: SpaceSection::Today,
+                ..
+            })
+        ) || self.items.tab(id).is_none_or(|tab| {
+            tab.content != zephium_core::item::TabContent::Web
+                || tab.url.is_none()
+                || tab.loading
+                || tab.page_request.is_some()
+        }) || self.site_kept_awake(id)
+            || self.keeps_running(id)
+    }
+
+    fn prevents_discard(&self, id: ItemId) -> bool {
+        // Private tabs can be suspended in place but have no durable session
+        // to fall back to. Never retire one to meet a memory target.
+        self.prevents_sleep(id) || matches!(self.partition_of(id), Partition::Ephemeral(_))
     }
 
     /// A page that starts sound, capture or picture in picture wakes now, and
@@ -476,6 +563,9 @@ impl Shell {
         self.residency.discard_protected_until.retain(|id, until| {
             self.items.tab(*id).is_some() && *until > std::time::Instant::now()
         });
+        self.residency.declined_while_idle.retain(|id| {
+            !shown.contains(id) && self.items.tab(*id).is_some_and(TabState::has_view)
+        });
 
         // A timeout command is ordinary coalescible work and may be displaced
         // during a full lifecycle burst. The maintenance pass independently
@@ -562,23 +652,30 @@ impl Shell {
             self.engine.cancel_discard(id, probe);
         }
 
-        let mut dormant: Vec<ItemId> = self
-            .items
-            .view_ids()
-            .into_iter()
-            .filter(|id| {
-                self.residency.sleeping
-                    && !self.site_kept_awake(*id)
-                    && !self.keeps_running(*id)
-                    && !shown.contains(id)
-                    && !self.residency.discard_probes.contains_key(id)
-                    && self
-                        .items
-                        .tab(*id)
-                        .is_some_and(|tab| !tab.loading && tab.url.is_some())
-                    && self.idle_for(*id, self.residency.dormant_min)
-            })
-            .collect();
+        // Classify each view once against the same instant, so a deadline
+        // cannot be lost between deciding who sleeps and arming the timer.
+        let mut dormant = Vec::new();
+        let mut next = None;
+        if self.residency.sleeping {
+            let now = std::time::Instant::now();
+            for id in self.items.view_ids() {
+                if shown.contains(&id)
+                    || self.residency.discard_probes.contains_key(&id)
+                    || self.prevents_sleep(id)
+                {
+                    continue;
+                }
+                let Some(at) = self.last_view_activity(id) else {
+                    continue;
+                };
+                let due = *at + self.residency.dormant_min;
+                if due <= now {
+                    dormant.push(id);
+                } else {
+                    next = Some(due.min(next.unwrap_or(due)));
+                }
+            }
+        }
         dormant.sort();
         if dormant != self.residency.dormant_sent {
             self.residency.dormant_sent = dormant.clone();
@@ -587,32 +684,11 @@ impl Shell {
         // The grace is short next to the maintenance tick: wake when the next
         // hidden page is due rather than up to a tick late.
         if let Some(queue) = &self.self_queue {
-            let now = std::time::Instant::now();
-            let next = self
-                .items
-                .view_ids()
-                .into_iter()
-                .filter(|id| {
-                    self.residency.sleeping
-                        && !shown.contains(id)
-                        && !self.residency.dormant_sent.contains(id)
-                        && !self.site_kept_awake(*id)
-                        && !self.keeps_running(*id)
-                })
-                .filter_map(|id| {
-                    self.last_view_activity(id)
-                        .map(|at| *at + self.residency.dormant_min)
-                })
-                .filter(|due| *due > now)
-                .min();
-            if let Some(next) = next {
-                queue.schedule_dormancy(next);
-            }
+            queue.schedule_dormancy(next);
         }
 
         let urgent = self.discard_is_urgent(live_count);
         let capacity = !self.residency.capacity_requests.is_empty();
-        let suspended_hidden = self.engine.suspends_hidden_views();
         let mut candidates: Vec<ItemId> = self
             .items
             .view_ids()
@@ -627,11 +703,10 @@ impl Shell {
                             .discard_protected_until
                             .get(id)
                             .is_none_or(|until| *until <= std::time::Instant::now()))
-                    // A suspended page already costs no CPU. Waking it only to
-                    // ask is worthwhile when memory is actually needed.
-                    && (urgent
-                        || !suspended_hidden
-                        || !self.residency.dormant_sent.contains(id))
+                    // A short, lossless WebView2 suspension must not bypass
+                    // the longer "sleep after" setting. A veto, however,
+                    // leaves this document suspended until it is revisited.
+                    && (urgent || !self.residency.declined_while_idle.contains(id))
                     && self.items.tab(*id).is_some_and(|tab| {
                         tab.has_view() && !tab.loading && tab.url.is_some()
                     })
@@ -681,13 +756,19 @@ impl Shell {
             // A suspended WebView2 cannot reliably execute the DOM query.
             // Replace the desired dormant set first; main-thread FIFO then
             // guarantees resume is requested before the probe evaluation.
-            if self.residency.dormant_sent.contains(&id) {
+            let was_dormant = self.residency.dormant_sent.contains(&id);
+            if was_dormant {
                 self.residency.dormant_sent.retain(|dormant| *dormant != id);
                 self.engine.set_dormant(self.residency.dormant_sent.clone());
             }
             if !self.engine.probe_discard_safety(id, probe) {
                 self.residency.discard_probes.remove(&id);
                 self.protect_discard_candidate(id);
+                if was_dormant {
+                    self.residency.dormant_sent.push(id);
+                    self.residency.dormant_sent.sort();
+                    self.engine.set_dormant(self.residency.dormant_sent.clone());
+                }
                 continue;
             }
             if let Some(queue) = &self.self_queue {
@@ -752,7 +833,7 @@ impl Shell {
     /// OS killing renderers outright, may still discard. A page that keeps
     /// running is not asked: the probe would refuse it, and over and over.
     fn wants_discard(&self, id: ItemId, live_count: usize, warm: &Warmth) -> bool {
-        if self.site_kept_awake(id) || self.keeps_running(id) {
+        if self.prevents_discard(id) {
             return false;
         }
         if self.discard_is_urgent(live_count) {
@@ -820,6 +901,9 @@ impl Shell {
     }
 
     fn protect_discard_candidate(&mut self, id: ItemId) {
+        if self.engine.suspends_hidden_views() {
+            self.residency.declined_while_idle.insert(id);
+        }
         self.residency.discard_protected_until.insert(
             id,
             std::time::Instant::now() + self.residency.discard_protected_retry,
@@ -1032,6 +1116,7 @@ impl Shell {
     pub(super) fn record_view_retirement(&mut self, id: ItemId) {
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
+        self.residency.declined_while_idle.remove(&id);
         self.forget_view_protection(id);
     }
 

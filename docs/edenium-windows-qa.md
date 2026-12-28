@@ -4,6 +4,11 @@ Use the same normal profile and executable for successive manual checks. Do not 
 cookies or use a personal account in an automated run. Record the executable hash,
 Windows build, WebView2 version, profile name, blocker/extension state, and results.
 
+## Windows performance and installation
+
+See [the 1.4.0 checks](octane-performance.md) for tab lifetimes, profile switching,
+process accounting, benchmark scope and the per-user Windows installer.
+
 ## Automated
 
 From the repository root with the locked dependencies installed:
@@ -14,7 +19,7 @@ pnpm -C frame test:component OctaneStart TopChrome Shell.component.test.ts Windo
     TabRow TabStrip TabCapacityState TabReorder AddressField AddressFind NavigationError `
     BookmarksBar BookmarksPanel NewTabCustomization NewTabMaterial NewTabLook NewTabSearch `
     HistoryPage HistoryPanel DownloadsList DownloadStatus ProfilesLook ProfilesPage ProfileDeletion `
-    SettingsNavigation SettingsNewTab StartupPages NotesPage KeyboardPage WindowsPrivacy `
+    ResourceMonitor PerformancePage SettingsNavigation SettingsNewTab StartupPages NotesPage KeyboardPage WindowsPrivacy `
     ClearBrowsingData ClearSiteData WebExtensionManager ExtensionRow WebExtensionReview `
     ProxyRows WindowsProfileProxy SidebarNotice ImportBrowserData AboutPage AboutLinksWindows UpdateCards --testTimeout 30000
 cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
@@ -26,6 +31,9 @@ cargo test --locked -p zephium-app --lib bookmark_manager_preserves
 node --test scripts/qualification/session-cookies.test.mjs
 node --test scripts/qualification/session-fixture.test.mjs
 node --test scripts/qualification/windows-popup-input.test.mjs
+node --test scripts/qualification/windows-discard-safety.test.mjs
+cargo test --locked -p zephium-app --lib shell::tests::view_lifecycle
+cargo test --locked -p zephium-engine --lib platform::windows::stage::tests host::scripts::tests
 cargo test --locked -p zephium-app --lib shell::tests::bootstrap shell::tests::tabs shell::tests::profiles shell::tests::persistence
 cargo test --locked -p zephium-engine --lib native_download_staging_and_media_capabilities -- --ignored
 cargo run --locked -p zephium-engine --features native-agentic-semantic-probe --bin windows-cookie-persistence-control -- --http-response

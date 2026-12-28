@@ -219,6 +219,12 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   for (var event of ['input','change','drop','paste']) {
     apply(originalAdd, document, [event, edited, {capture:true,passive:true}]);
   }
+  // A custom editor can consume beforeinput and keep the draft entirely
+  // in memory. In that case the browser never emits the matching input.
+  var trustedBeforeInput = false;
+  apply(originalAdd, globalThis, ['beforeinput', function(event) {
+    if (event.isTrusted) trustedBeforeInput = true;
+  }, {capture:true,passive:true}]);
   // Drawing, signatures and game state never fire input events. A canvas
   // the user pressed on protects its page while it stays attached; most
   // canvas editors autosave, but nothing here can prove that one did.
@@ -490,6 +496,10 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   }
   try {
     Object.defineProperty(report, 'top', {value: function(allowBootstrap) {
+      // WebView2 restores from the URL alone. A form can mirror a draft
+      // into defaultValue or reset the field without saving. Retain the
+      // document until navigation. Lossless suspension still uses report().
+      if (editedEver || trustedBeforeInput) return 256;
       var mask = report();
       if ((mask & ~1024) !== 1) return mask;
       try {

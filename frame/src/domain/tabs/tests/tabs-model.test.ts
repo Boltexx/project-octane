@@ -62,6 +62,34 @@ describe("tab projection admission", () => {
     expect(model.value.active).toBe("b");
   });
 
+  it("reuses the strip order on selection and indexes moved, removed and reinserted tabs", () => {
+    const model = new TabProjectionModel(snapshot(3, [tab("a", 1), tab("b", 2)], "a"));
+    const first = model.value.tabs;
+    expect(model.applySnapshot(snapshot(4, [tab("a", 1), tab("b", 2)], "b"))).toBe(true);
+    expect(model.value.tabs).toBe(first);
+    expect(model.applySnapshot(snapshot(5, [tab("b", 2), tab("a", 1)], "b"))).toBe(true);
+    expect(model.value.tabs).toEqual([first[1], first[0]]);
+    expect(model.value.tabs[0]).toBe(first[1]);
+    expect(model.indexOf("b")).toBe(0);
+    expect(model.applyTab(tab("a", 6))).toBe(true);
+    expect(model.patchIndex).toBe(1);
+    expect(model.value.tabs[1]?.projection_revision).toBe(revision(6));
+    expect(model.applySnapshot(snapshot(7, [tab("a", 6)], "a"))).toBe(true);
+    expect(model.patchIndex).toBeNull();
+    expect(model.indexOf("b")).toBe(-1);
+    expect(model.applyTab(tab("b", 8))).toBe(true);
+    expect(model.patchIndex).toBe(-1);
+    expect(model.value.tabs).toHaveLength(1);
+    expect(model.applySnapshot(snapshot(9, [tab("a", 6), tab("b", 9)], "b"))).toBe(true);
+    expect(model.applyPresentation({ tab: tab("b", 10), active: "b" })).toBe(true);
+    expect(model.patchIndex).toBe(1);
+    expect(model.value.tabs[1]?.projection_revision).toBe(revision(10));
+    expect(model.applySnapshot(snapshot(11, [], null))).toBe(true);
+    expect(model.value.tabs).toEqual([]);
+    expect(model.indexOf("a")).toBe(-1);
+    expect(model.indexOf("b")).toBe(-1);
+  });
+
   it("accepts only strictly newer full snapshots", () => {
     const model = new TabProjectionModel();
     const current = snapshot(3, [tab("a", 1)], "a");

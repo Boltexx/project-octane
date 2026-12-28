@@ -1,11 +1,17 @@
 <script lang="ts">
   import * as m from "$shared/i18n/messages";
   import SettingsGroup from "$shared/ui/SettingsGroup";
+  import { IS_WINDOWS } from "$shared/platform";
+  import { tabs } from "$domain/tabs";
+  import ResourceMonitor from "../ResourceMonitor.svelte";
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import PreferenceSelect from "../PreferenceSelect.svelte";
   import PerformanceExceptions from "../PerformanceExceptions.svelte";
 </script>
 
+{#if IS_WINDOWS && tabs.profile()?.id}
+  <ResourceMonitor profile={tabs.profile()!.id} />
+{/if}
 <SettingsGroup title={m.settings_sleeping_tabs()}
   ><PreferenceSwitch id="performance.sleep" preference="performance.sleep" /><PreferenceSelect
     id="performance.after"

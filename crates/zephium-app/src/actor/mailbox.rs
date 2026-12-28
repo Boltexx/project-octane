@@ -165,7 +165,7 @@ pub(crate) struct TimerState {
     pub(crate) persist_deadline: Option<std::time::Instant>,
     focus_deadline: Option<std::time::Instant>,
     audio_deadline: Option<std::time::Instant>,
-    dormancy_deadline: Option<std::time::Instant>,
+    pub(crate) dormancy_deadline: Option<std::time::Instant>,
     favicon_deadlines: std::collections::HashMap<ItemId, (std::time::Instant, u8)>,
     pub(crate) presentation_deadlines: std::collections::HashMap<ItemId, PresentationDeadline>,
     discard_deadlines: std::collections::HashMap<ItemId, (std::time::Instant, DiscardProbeId)>,
@@ -633,23 +633,18 @@ impl CommandQueue {
         self.inner.timer_ready.notify_one();
     }
 
-    /// Wakes the shell for a maintenance pass when the next hidden page is
-    /// due to sleep, sooner than the regular tick. A later deadline never
-    /// postpones an earlier one.
-    pub(crate) fn schedule_dormancy(&self, deadline: std::time::Instant) {
+    /// Each pass supplies the earliest deadline for the entire live set.
+    /// None cancels the previous wake, including when sleeping is disabled.
+    pub(crate) fn schedule_dormancy(&self, deadline: Option<std::time::Instant>) {
         let mut timer = self
             .inner
             .timer_state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if timer.stopped {
+        if timer.stopped || timer.dormancy_deadline == deadline {
             return;
         }
-        timer.dormancy_deadline = Some(
-            timer
-                .dormancy_deadline
-                .map_or(deadline, |current| current.min(deadline)),
-        );
+        timer.dormancy_deadline = deadline;
         self.inner.timer_ready.notify_one();
     }
 
@@ -1357,6 +1352,7 @@ fn command_is_observational_query(command: &Command) -> bool {
         command,
         Command::ContentPolicyStatus { .. }
             | Command::FocusedContentPolicyStatus { .. }
+            | Command::TabLifecycle { .. }
             | Command::BlockerStatistics { .. }
             | Command::SitePermissions { .. }
     )

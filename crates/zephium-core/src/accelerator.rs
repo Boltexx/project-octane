@@ -315,7 +315,16 @@ impl Accelerator {
             && !self.ctrl
             && !self.shift
             && matches!(self.key, Key::Left | Key::Right | Key::Home);
-        if !self.has_primary(platform) && !function && !alt_navigation {
+        // The Windows task manager chord does not enter text. Bare Escape
+        // and the system's Ctrl+Shift+Escape stay outside browser bindings.
+        let task_manager = cfg!(target_os = "windows")
+            && platform == Platform::Other
+            && self.shift
+            && !self.ctrl
+            && !self.alt
+            && !self.meta
+            && self.key == Key::Escape;
+        if !self.has_primary(platform) && !function && !alt_navigation && !task_manager {
             return Err(AcceleratorError::Unbindable);
         }
         // Ctrl+Alt is AltGr on many Windows and Linux layouts: it types text.

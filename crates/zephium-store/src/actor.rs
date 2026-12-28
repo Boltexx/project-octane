@@ -374,6 +374,7 @@ enum Cmd {
         Box<dyn FnOnce(DownloadStoreReply) + Send>,
     ),
     GetSetting(String, Sender<Option<String>>),
+    PreferenceSnapshot(Sender<HashMap<String, String>>),
     ReadSetting(
         String,
         Sender<zephium_core::ports::store::AppSettingReadback>,
@@ -488,6 +489,15 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// One ordered request for the frame's preference allowlist at startup.
+    pub fn preference_snapshot(&self) -> HashMap<String, String> {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.try_send(Cmd::PreferenceSnapshot(tx)).is_err() {
+            return HashMap::new();
+        }
+        rx.recv_timeout(STORE_RPC_TIMEOUT).unwrap_or_default()
+    }
+
     fn admits_writes(&self) -> bool {
         let lifecycle = self.lifecycle.read().unwrap_or_else(|p| p.into_inner());
         !lifecycle.terminal_admitted && !self.shutdown_clean.load(Ordering::Acquire)
@@ -2044,6 +2054,9 @@ fn actor(
                     }
                 };
                 done(outcome);
+            }
+            Some(Cmd::PreferenceSnapshot(reply)) => {
+                let _ = reply.send(hub.preference_snapshot().unwrap_or_default());
             }
             Some(Cmd::GetSetting(key, reply)) => {
                 let _ = reply.send(hub.app_setting(&key));

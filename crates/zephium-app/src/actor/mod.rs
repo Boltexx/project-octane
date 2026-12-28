@@ -896,6 +896,20 @@ impl Handle {
         receiver
     }
 
+    /// Obtain the focused profile's counts without waking or probing a page.
+    pub fn tab_lifecycle(&self) -> Receiver<Option<crate::TabLifecycle>> {
+        let (reply, receiver) = sync_channel(1);
+        if let Err(
+            TryPushError::Full(command)
+            | TryPushError::Sealed(command)
+            | TryPushError::Closed(command),
+        ) = self.queue.try_push(Command::TabLifecycle { reply })
+        {
+            finish_unprocessed_command(command, ShutdownOutcome::Unclean);
+        }
+        receiver
+    }
+
     /// A profile's stored photo, for serving to chrome under its revision.
     pub fn profile_avatar_photo(&self, profile: ProfileId) -> Receiver<Option<Vec<u8>>> {
         let (reply, receiver) = sync_channel(1);
@@ -1249,6 +1263,9 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
         }
         Command::FocusedContentPolicyStatus { reply } => {
             let _ = reply.send(BlockerStatusView::unavailable());
+        }
+        Command::TabLifecycle { reply } => {
+            let _ = reply.try_send(None);
         }
         #[cfg(feature = "work-execution")]
         Command::WorkProfileBinding { reply } => {

@@ -5,7 +5,7 @@ import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { acceleratorKeys } from "$shared/lib/accelerator";
 import { IS_MAC } from "$shared/platform";
-import type { AccountReplyV1, Material, WorkModelsV1 } from "$shared/ipc/bindings";
+import type { Material } from "$shared/ipc/bindings";
 import { browserImport, type ImportAdapter, type ImportJob } from "$domain/browser-import";
 import { fakeTabs } from "./onboarding-tabs.svelte";
 import OnboardingApp from "../OnboardingApp.svelte";
@@ -15,13 +15,17 @@ const native = vi.hoisted(() => ({
   intro: 0,
   ready: 0,
   finished: 0,
-  endpoint: null as string | null,
+  snapshots: 0,
   opens: true,
   material: "none" as Material,
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
+    settingsSnapshot: async () => {
+      native.snapshots++;
+      return { ...native.settings };
+    },
     settingGet: async (key: string) => native.settings[key] ?? null,
     settingSet: async (key: string, value: string) => {
       native.settings[key] = value;
@@ -37,19 +41,6 @@ vi.mock("$shared/ipc/bindings", async () => {
     onboardingFinish: async () => {
       native.finished++;
       return native.opens;
-    },
-    accountGet: async () =>
-      ({
-        account: { available: true, hosted_models: true, signed_in: false },
-        fault: null,
-        retry_after: null,
-      }) as unknown as AccountReplyV1,
-    workLocalServers: async () => [
-      { kind: "ollama", base: "http://localhost:11434/v1", models: 3 },
-    ],
-    workSetModelEndpoint: async (_profile: string, base: string | null) => {
-      native.endpoint = base;
-      return {} as WorkModelsV1;
     },
     onboardingPlayIntro: async () => {
       native.intro++;
@@ -126,7 +117,7 @@ beforeEach(async () => {
   native.intro = 0;
   native.ready = 0;
   native.finished = 0;
-  native.endpoint = null;
+  native.snapshots = 0;
   native.opens = true;
   native.material = "none";
   fakeTabs.reset();
@@ -174,9 +165,11 @@ const formed = () =>
 
 test("the first run, from the name in the air to the browser", { timeout: 180_000 }, async () => {
   document.documentElement.dataset.theme = "dark";
+  native.settings = { "work.enabled": "true", "ai.enabled": "true" };
   render(OnboardingApp);
   // Drawn before native is told it may show the window, and told once.
   await expect.poll(() => native.ready).toBe(1);
+  expect(native.snapshots).toBe(1);
 
   // The air gathers into the name, once, with the intro asked for once.
   await pause(900);
@@ -255,7 +248,7 @@ test("the first run, from the name in the air to the browser", { timeout: 180_00
   await expect
     .element(page.getByRole("heading", { name: "Always a keystroke away." }))
     .toBeVisible();
-  await expect.element(page.getByText("For a page’s address in Zephium.")).toBeVisible();
+  await expect.element(page.getByText("For a page’s address in Octane Browser.")).toBeVisible();
   await expect
     .element(page.getByLabelText(acceleratorKeys("CmdOrCtrl+L", IS_MAC).join(" "), { exact: true }))
     .toBeVisible();
@@ -272,32 +265,18 @@ test("the first run, from the name in the air to the browser", { timeout: 180_00
     .poll(() => document.querySelector(".launcher[data-away]")?.getAttribute("data-away"))
     .toBe("false");
 
-  await next();
-  await pause(5600);
-  await capture("10-work", { wait: false });
-
-  await next();
-  await expect
-    .element(page.getByRole("heading", { name: "Choose how Work thinks." }))
-    .toBeVisible();
-  // Nothing is chosen for the person; a server already running here is named.
-  await expect.element(page.getByRole("button", { name: /^Not now/u })).toBeVisible();
-  await expect.element(page.getByText("Ollama is running")).toBeVisible();
-  await page.getByRole("radio", { name: /A local model/u }).click();
-  await expect.element(page.getByRole("button", { name: /^Continue/u })).toBeVisible();
-  await capture("10b-ai");
-
+  // A legacy profile must still go directly from the launcher to the browser.
   await next();
   await expect.element(page.getByRole("heading", { name: "Ready when you are." })).toBeVisible();
+  await expect.element(page.getByText("Your Chrome extensions")).toBeVisible();
+  await expect.element(page.getByText("Built-in notes")).toBeVisible();
   await capture("11-ready");
 
   // The scene steps back, then native takes the window for the browser and
   // nothing of onboarding stays mounted.
   await page.getByRole("button", { name: /Start browsing/u }).click();
   await expect.poll(() => native.finished, { timeout: 4000 }).toBe(1);
-  // The running server is connected here, and the browser opens on the new
-  // tab the scene ended on, with no other tab opened for it.
-  expect(native.endpoint).toBe("http://localhost:11434/v1");
+  // The browser opens on the new tab the scene ended on, without a duplicate.
   expect(fakeTabs.opened()).toBe(0);
   await expect.poll(() => document.querySelector(".onboarding")).toBeNull();
 });

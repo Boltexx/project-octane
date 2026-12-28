@@ -10,6 +10,20 @@ import { TabProjectionModel } from "./tabs-model";
 const model = new TabProjectionModel();
 let state = $state.raw<ItemsState>(model.value);
 
+// Keep the keyed list stable during title, favicon, audio and loading changes.
+// Each cell points to the exact admitted TabView, without proxying its payload.
+class TabCell {
+  readonly id: string;
+  tab: TabView;
+
+  constructor(tab: TabView) {
+    this.id = tab.id;
+    this.tab = $state.raw(tab);
+  }
+}
+
+let cells = $state.raw<TabCell[]>([]);
+export const tabRows = (): readonly Readonly<TabCell>[] => cells;
 export const tabs = () => state.tabs;
 export const activeId = () => state.active;
 export const splitGroup = () => state.split_group;
@@ -19,7 +33,7 @@ export const activeSpaceId = () => state.active_space_id;
 export const activeSpace = () => state.spaces.find((space) => space.id === state.active_space_id);
 export const sidebarNodes = () => state.nodes;
 export const activeTab = (): TabView | undefined =>
-  state.tabs.find((tab) => tab.id === state.active);
+  state.active === null ? undefined : state.tabs[model.indexOf(state.active)];
 
 type Unlisten = () => void;
 
@@ -29,7 +43,24 @@ let initializing: Promise<void> | null = null;
 let unlisten: Unlisten | null = null;
 
 function publishModelState() {
+  const previous = state.tabs;
   state = model.value;
+  if (state.tabs === previous) return;
+  const index = model.patchIndex;
+  if (index !== null) {
+    if (index >= 0) cells[index]!.tab = state.tabs[index]!;
+    return;
+  }
+  if (
+    cells.length !== state.tabs.length ||
+    cells.some((cell, i) => cell.id !== state.tabs[i]!.id)
+  ) {
+    cells = state.tabs.map((tab) => new TabCell(tab));
+  } else {
+    cells.forEach((cell, i) => {
+      cell.tab = state.tabs[i]!;
+    });
+  }
 }
 
 async function initialize(generation: number) {
@@ -160,7 +191,7 @@ let menuTarget: string | null = null;
 
 /** What the tab menu can offer for one tab; native checks each action again. */
 function tabMenuContext(id: string, mediaOnly = false): TabMenuContext {
-  const tab = state.tabs.find((candidate) => candidate.id === id);
+  const tab = state.tabs[model.indexOf(id)];
   const tabOf = (node: ItemsState["nodes"][number]) =>
     node.kind.type === "tab" ? node.kind.tab_id : null;
   const open = state.nodes
@@ -201,14 +232,14 @@ export function copyMenuTargetLink(): Promise<boolean> {
   const id = menuTarget;
   menuTarget = null;
   if (id === null) return Promise.resolve(false);
-  return copyLink(state.tabs.find((tab) => tab.id === id)?.url);
+  return copyLink(state.tabs[model.indexOf(id)]?.url);
 }
 
 /** The address of the tab the menu was opened on, taken once. */
 export function takeMenuTargetUrl(): string | null {
   const id = menuTarget;
   menuTarget = null;
-  return id === null ? null : (state.tabs.find((tab) => tab.id === id)?.url ?? null);
+  return id === null ? null : (state.tabs[model.indexOf(id)]?.url ?? null);
 }
 
 /** Copies the address of the page in front, for the Copy Link command. */

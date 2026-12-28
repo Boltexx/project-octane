@@ -205,6 +205,19 @@ pub struct TabMetadata {
     pub url: Option<String>,
 }
 
+/// One actor-ordered count of web tabs in the focused profile. No page URLs,
+/// titles or private information from other profiles cross this boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabLifecycle {
+    pub profile: ProfileId,
+    pub resident: u32,
+    /// Reversible sleep requested by the shell, not a renderer CPU reading.
+    pub sleeping: u32,
+    pub unloaded: u32,
+    /// A subset of loaded tabs that the shell protects against discard.
+    pub protected: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkPaneTarget {
     Tab(ItemId),
@@ -423,6 +436,9 @@ pub enum Command {
     },
     Profiles {
         reply: SyncSender<Option<zephium_ipc::ProfilesView>>,
+    },
+    TabLifecycle {
+        reply: SyncSender<Option<TabLifecycle>>,
     },
     Navigate {
         id: ItemId,

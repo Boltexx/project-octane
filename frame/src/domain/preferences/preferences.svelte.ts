@@ -1,74 +1,9 @@
 import { observe, pause } from "$shared/lib/observe";
+import { preferenceDefaults as defaults } from "$shared/lib/preference-defaults";
 import { commands } from "$shared/ipc/bindings";
 import { events } from "$shared/ipc/native-events";
 import { settle } from "$domain/operations";
 
-const defaults = {
-  appearance: "system",
-  "search.engine": "duckduckgo",
-  "search.custom-url": "",
-  "search.suggestions": "true",
-  "sidebar.mode": "default",
-  "ui.accent": "graphite",
-  "ui.material": "auto",
-  "ui.reduce-motion": "false",
-  "ui.newtab-greeting": "false",
-  "ui.newtab-name": "false",
-  "ui.newtab-clock": "true",
-  "ui.newtab-clock-format": "system",
-  "ui.newtab-tasks": "true",
-  "ui.newtab-background": "sky",
-  "ui.newtab-image": "",
-  "ui.newtab-dim": "false",
-  "ui.newtab-wordmark": "true",
-  "ui.newtab-trackers": "true",
-  "ui.newtab-focus": "true",
-  "ui.tab-layout": "vertical",
-  "ai.enabled": "false",
-  "work.enabled": "false",
-  "work.screenshots": "true",
-  "ui.language": "system",
-  "ui.density": "comfortable",
-  "ui.contrast": "false",
-  "search.history": "true",
-  "tabs.new-position": "end",
-  "tabs.after-close": "next",
-  "tabs.switch-to-open": "true",
-  "tabs.automatic-pip": "true",
-  "tabs.startup": "new-tab",
-  "tabs.startup-pages": "",
-  "tabs.home": "",
-  "network.proxy": "system",
-  "network.proxy-address": "",
-  "network.profile-proxies": "{}",
-  "time.track": "true",
-  "time.retention": "90",
-  "focus.minutes": "25",
-  "focus.breaks": "false",
-  "focus.goal": "120",
-  "focus.blocked": "",
-  "performance.sleep": "true",
-  "performance.after": "30",
-  "performance.memory": "balanced",
-  "performance.exceptions": "",
-  "updates.auto-check": "true",
-  "ui.theme": "zephium",
-  "ui.theme-custom": "",
-  "ui.window-tint": "0",
-  "ui.font": "system",
-  "ui.font-size": "13",
-  "ui.code-font": "system",
-  "ui.theme-contrast": "50",
-  "tabs.archive": "never",
-  "tabs.external-position": "new-tab",
-  "tabs.close-button": "hover",
-  "notes.enabled": "true",
-  "tasks.enabled": "true",
-  "time.enabled": "true",
-  "work.favourite-models": "",
-  "zoom.default": "100",
-  "privacy.smartscreen": "true",
-} as const;
 export type PreferenceKey = keyof typeof defaults;
 const values = $state<Record<PreferenceKey, string>>({ ...defaults });
 const disabledProductFeatures = new Set<PreferenceKey>(["ai.enabled", "work.enabled"]);
@@ -132,17 +67,20 @@ async function initialize(generation: number, signal: AbortSignal) {
     return;
   }
   stop = unsubscribe;
-  await Promise.all(
-    (Object.keys(defaults) as PreferenceKey[]).map(async (key) => {
-      try {
-        const stored = await observe(commands.settingGet(key), 2000, signal);
-        if (generation === epoch && !updated[key] && stored.state === "received")
-          apply(key, stored.value ?? defaults[key]);
-      } catch {
-        /* Retain safe defaults if a read is unavailable. */
+  // One bounded read for the whole window. A live preference change observed
+  // while native reads the store takes precedence over that snapshot.
+  try {
+    const stored = await observe(commands.settingsSnapshot(), 2000, signal);
+    if (generation !== epoch || signal.aborted) return;
+    if (stored.state === "received") {
+      for (const key of Object.keys(defaults) as PreferenceKey[]) {
+        const next = stored.value[key];
+        if (!updated[key] && typeof next === "string") apply(key, next);
       }
-    }),
-  );
+    }
+  } catch {
+    // Keep defaults and any received live changes when the store is unavailable.
+  }
   if (generation === epoch) initialized = true;
 }
 

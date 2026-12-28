@@ -21,6 +21,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     accountRefresh: async () => ({ account: native.account!, fault: null, retry_after: null }),
     profilesGet: async () => ({ status: "ok", data: native.profiles }),
     settingGet: async (key: never) => native.settings[key] ?? null,
+    settingsSnapshot: async () => ({ ...native.settings }),
     keymapEntries: async () => [],
     runCommand: async () => ({ accepted: true, operation_id: null }),
   };

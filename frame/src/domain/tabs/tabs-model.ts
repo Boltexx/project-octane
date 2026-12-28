@@ -32,11 +32,14 @@ export class TabProjectionModel {
   #state: ItemsState;
   #appliedGlobalRevision: string;
   readonly #appliedTabRevisions = new Map<string, string>();
+  readonly #positions = new Map<string, number>();
+  #patchIndex: number | null = null;
 
   constructor(initial: ItemsState = initialItemsState()) {
     this.#state = initial;
     this.#appliedGlobalRevision = initial.projection_revision;
-    for (const tab of initial.tabs) {
+    for (const [index, tab] of initial.tabs.entries()) {
+      this.#positions.set(tab.id, index);
       this.#appliedTabRevisions.set(tab.id, tab.projection_revision);
     }
   }
@@ -45,31 +48,51 @@ export class TabProjectionModel {
     return this.#state;
   }
 
+  /** Position in the accepted order. A delta never adds or moves a tab. */
+  indexOf(id: string): number {
+    return this.#positions.get(id) ?? -1;
+  }
+
+  /** Last accepted update: null for a snapshot, -1 for a tab outside this window. */
+  get patchIndex(): number | null {
+    return this.#patchIndex;
+  }
+
   applySnapshot(candidate: ItemsState): boolean {
     if (candidate.projection_revision <= this.#appliedGlobalRevision) return false;
 
     this.#appliedGlobalRevision = candidate.projection_revision;
-    for (const tab of candidate.tabs) {
+    // Keep an unchanged row's object and reuse the order index on a tab
+    // switch. Only an insertion, removal or move needs a new index.
+    const current = this.#state.tabs;
+    let orderChanged = current.length !== candidate.tabs.length;
+    let rows: TabView[] | null = orderChanged ? [] : null;
+    for (const [index, tab] of candidate.tabs.entries()) {
       const previous = this.#appliedTabRevisions.get(tab.id);
       if (previous === undefined || tab.projection_revision > previous) {
         this.#appliedTabRevisions.set(tab.id, tab.projection_revision);
       }
+      const position = this.indexOf(tab.id);
+      if (position !== index) orderChanged = true;
+      const held = current[position];
+      const row = held?.projection_revision === tab.projection_revision ? held : tab;
+      if (!rows && (orderChanged || held !== row)) rows = current.slice(0, index);
+      rows?.push(row);
     }
-    // Native keeps an unchanged tab's revision; keeping its object too means
-    // a tab switch re-renders only the rows that changed.
-    const kept = new Map(this.#state.tabs.map((tab) => [tab.id, tab]));
-    const tabs = candidate.tabs.map((tab) => {
-      const previous = kept.get(tab.id);
-      return previous?.projection_revision === tab.projection_revision ? previous : tab;
-    });
-    this.#state = { ...candidate, tabs };
+    if (orderChanged) {
+      this.#positions.clear();
+      candidate.tabs.forEach((tab, index) => this.#positions.set(tab.id, index));
+    }
+    this.#patchIndex = null;
+    this.#state = { ...candidate, tabs: rows ?? current };
     return true;
   }
 
   applyTab(tab: TabView): boolean {
     if (!this.#admitTabRevision(tab)) return false;
 
-    const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
+    const index = this.indexOf(tab.id);
+    this.#patchIndex = index;
     if (index !== -1) {
       const tabs = this.#state.tabs.slice();
       tabs[index] = tab;
@@ -86,8 +109,9 @@ export class TabProjectionModel {
     const current = tab.projection_revision > this.#appliedGlobalRevision;
     if (!this.#admitTabRevision(tab)) return false;
 
-    const index = this.#state.tabs.findIndex((candidate) => candidate.id === tab.id);
-    const tabs = this.#state.tabs.slice();
+    const index = this.indexOf(tab.id);
+    this.#patchIndex = index;
+    const tabs = index === -1 ? this.#state.tabs : this.#state.tabs.slice();
     if (index !== -1) tabs[index] = tab;
     this.#state = { ...this.#state, tabs, active: current ? active : this.#state.active };
     return true;

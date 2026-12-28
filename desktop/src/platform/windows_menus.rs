@@ -673,6 +673,7 @@ mod tests {
                 assert_eq!(entries.contains_key("window.closePrivate"), private);
                 assert_eq!(entries.contains_key("window.newPrivate"), !private);
                 assert!(entries["tool.notes"] && entries["settings.shortcuts"]);
+                assert!(entries["settings.performance"]);
                 assert!(!entries.contains_key("tool.tasks"));
                 assert!(!entries.contains_key("sidebar.toggleCompact"));
                 assert_eq!(entries["split.choose"], page);

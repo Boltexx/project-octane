@@ -115,6 +115,7 @@ mod presence;
 mod private_window;
 #[cfg(target_os = "windows")]
 mod privileged_runtime_windows;
+mod process_monitor;
 mod profiles;
 mod recently_closed;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -1832,6 +1833,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             site_permissions,
             site_permission_set,
             blocker_status,
+            process_monitor::browser_resources,
             blocker_stats,
             blocker_set_enabled,
             blocker_site_change,
@@ -1868,6 +1870,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             launcher_set_double_tap,
             launcher_open_accessibility,
             setting_get,
+            settings_snapshot,
             setting_set,
             windows_privacy::windows_diagnostics_settings,
             windows_privacy::windows_reputation_managed,
@@ -3897,6 +3900,7 @@ fn execute_command(app: &tauri::AppHandle, id: &str) -> zephium_ipc::OperationAd
             | "settings.ai"
             | "settings.focus"
             | "settings.shortcuts"
+            | "settings.performance"
             | "settings.sites"
     ) {
         let section = id.replacen("settings.", "settings.section.", 1);
@@ -4985,6 +4989,29 @@ async fn setting_get(caller: WebviewWindow, key: String) -> Option<String> {
     .await
     .ok()
     .flatten()
+}
+
+#[tauri::command]
+#[specta::specta]
+async fn settings_snapshot(caller: WebviewWindow) -> std::collections::HashMap<String, String> {
+    if !authorize(&caller, CallerPolicy::Both, "settings_snapshot") {
+        return Default::default();
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut values = APP_STORE
+            .get()
+            .map(|store| store.preference_snapshot())
+            .unwrap_or_default();
+        values.retain(|key, _| SETTING_KEYS.contains(&key.as_str()));
+        #[cfg(feature = "work-product")]
+        values.insert(
+            "work.screenshots".into(),
+            zephium_app::work_screenshots::enabled().to_string(),
+        );
+        values
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -6255,8 +6282,10 @@ fn build_chrome_menu(
         .item(&item("tool.tasks")?)
         .item(&item("tool.time")?)
         .separator()
-        .item(&item("settings.shortcuts")?)
-        .build()?;
+        .item(&item("settings.shortcuts")?);
+    #[cfg(target_os = "windows")]
+    let tools = tools.item(&item("settings.performance")?);
+    let tools = tools.build()?;
     let appearance = SubmenuBuilder::new(handle, menu_text::label("Appearance"))
         .item(&item("theme.system")?)
         .item(&item("theme.light")?)

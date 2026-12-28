@@ -190,6 +190,33 @@ struct State {
     card_tick: Option<super::ContentPolicyTimeout>,
 }
 
+impl State {
+    fn invalidate_visible(&mut self) {
+        self.dirty.extend(self.visible.iter().copied());
+    }
+
+    /// A resize usually keeps the exact same panes. Reuse their set and only
+    /// collect the leaves that must be hidden synchronously on a switch.
+    fn update_visibility(&mut self, visible: &[ItemId]) -> Vec<ItemId> {
+        let unchanged = match visible {
+            [] => self.visible.is_empty(),
+            [id] => self.visible.len() == 1 && self.visible.contains(id),
+            _ => false,
+        };
+        let mut hide = Vec::new();
+        if !unchanged {
+            let next = visible.iter().copied().collect::<HashSet<_>>();
+            hide.extend(self.visible.difference(&next).copied());
+            self.dirty.extend(hide.iter().copied());
+            self.visible = next;
+        }
+        // Even unchanged leaves need a new DPI/parent-position check. Keep
+        // any failed or uncertain visibility work already queued for retry.
+        self.invalidate_visible();
+        hide
+    }
+}
+
 /// A hidden sidebar's card sliding in or out, as the share of its slide that
 /// lies between it and its place: 0 over the page, 1 out of sight beside the
 /// window. The frame slides the card; the chrome's cut follows it there.
@@ -325,8 +352,7 @@ pub fn set_window_caption_offset(parent: isize, offset: f64, moving: bool) {
                 state.caption_offset = offset;
                 state.caption_moving = moving;
                 state.revision = state.revision.wrapping_add(1);
-                let visible = state.visible.clone();
-                state.dirty.extend(visible);
+                state.invalidate_visible();
                 if offset == 0.0 {
                     for view in state.views.values() {
                         let mut applied = view.applied.get();
@@ -502,32 +528,13 @@ impl Stage {
                 }
                 _ => None,
             };
-            let next_visible = if region.is_some() {
-                visible.iter().copied().collect::<HashSet<_>>()
-            } else {
-                HashSet::new()
-            };
-            let hide_now = s
-                .visible
-                .difference(&next_visible)
-                .copied()
-                .collect::<Vec<_>>();
-            let changed = s
-                .visible
-                .symmetric_difference(&next_visible)
-                .copied()
-                .collect::<Vec<_>>();
-            s.dirty.extend(changed);
-            // Geometry/DPI/parent-position changes only affect the currently
-            // visible split leaves, never every tab accumulated in the host.
-            s.dirty.extend(next_visible.iter().copied());
+            let hide_now = s.update_visibility(if region.is_some() { visible } else { &[] });
             s.hidden = region.is_none();
             if let Some(r) = region {
                 s.origin = (r.x, r.y);
                 s.size = (r.width, r.height);
             }
             s.tree = tree;
-            s.visible = next_visible;
             s.revision = s.revision.wrapping_add(1);
             hide_now
         };
@@ -1387,6 +1394,49 @@ fn placement_may_reveal(state: &Rc<RefCell<State>>, placement: &NativePlacement)
         && placement.presentation_permit.load(Ordering::Acquire)
 }
 
+/// A normal tab fills the local rect. Only split panes need the layout
+/// traversal and a heap-backed index for dirty-view lookups.
+#[derive(Default)]
+struct PaneRects {
+    single: Option<(ItemId, PhysicalRect)>,
+    split: HashMap<ItemId, PhysicalRect>,
+}
+
+impl PaneRects {
+    fn new(
+        tree: Option<&Pane>,
+        local: Rect,
+        gap: f64,
+        physical: impl Fn((ItemId, Rect)) -> Option<(ItemId, PhysicalRect)>,
+    ) -> Self {
+        let mut rects = Self::default();
+        match tree {
+            None => {}
+            Some(Pane::Leaf(id)) => rects.single = physical((*id, local)),
+            Some(tree) => {
+                rects.split = split::layout(tree, local, gap)
+                    .into_iter()
+                    .filter_map(physical)
+                    .collect();
+            }
+        }
+        rects
+    }
+
+    fn get(&self, id: ItemId) -> Option<PhysicalRect> {
+        match self.single {
+            Some((leaf, rect)) => (id == leaf).then_some(rect),
+            None => self.split.get(&id).copied(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (ItemId, PhysicalRect)> + '_ {
+        self.single
+            .into_iter()
+            .chain(self.split.iter().map(|(&id, &rect)| (id, rect)))
+    }
+}
+
 fn sync(state: &Rc<RefCell<State>>) {
     let (
         parent,
@@ -1394,11 +1444,6 @@ fn sync(state: &Rc<RefCell<State>>) {
         origin,
         size,
         offset,
-        hidden,
-        tree,
-        ready,
-        visible,
-        dirty,
         revision,
         fullscreen,
         preview,
@@ -1435,16 +1480,15 @@ fn sync(state: &Rc<RefCell<State>>) {
             .slide
             .and_then(|slide| slide.offset(Instant::now()).map(|offset| (slide, offset)));
         if travelling.is_none() && state.slide.take().is_some() {
-            let visible = state.visible.clone();
             // Home, a page cut on its way takes its own whole shape again.
-            for id in &visible {
+            for id in &state.visible {
                 if let Some(view) = state.views.get(id) {
                     let mut applied = view.applied.get();
                     applied.rounded = None;
                     view.applied.set(applied);
                 }
             }
-            state.dirty.extend(visible);
+            state.invalidate_visible();
         }
         // Travelling right from under a hidden sidebar's card, the stage gives
         // way to the column the card becomes: its pages are cut at its new
@@ -1460,8 +1504,7 @@ fn sync(state: &Rc<RefCell<State>>) {
                     slide.size.1,
                 )
             });
-        let dirty = std::mem::take(&mut state.dirty);
-        if dirty.is_empty() {
+        if state.dirty.is_empty() {
             return;
         }
         let (origin, size, offset) = travelling
@@ -1474,11 +1517,6 @@ fn sync(state: &Rc<RefCell<State>>) {
             origin,
             size,
             offset,
-            state.hidden,
-            state.tree.clone(),
-            state.ready.clone(),
-            state.visible.clone(),
-            dirty,
             state.revision,
             state.fullscreen,
             preview,
@@ -1496,12 +1534,22 @@ fn sync(state: &Rc<RefCell<State>>) {
     let scale = scale_of(parent);
     let local = Rect::new(0.0, 0.0, size.0, size.1);
     let radius = ((RADIUS * scale * 2.0).round() as i32).max(1);
-    let pane_rects = tree
-        .as_ref()
-        .map(|tree| split::layout(tree, local, gap))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(id, rect)| {
+    let mut parent_screen = POINT { x: 0, y: 0 };
+    let parent_screen_origin = unsafe { ClientToScreen(parent, &mut parent_screen) }
+        .as_bool()
+        .then_some((parent_screen.x, parent_screen.y));
+    // A native call can re-enter layout. Leave pending work for the newer
+    // revision instead of combining its tree with this pass's dimensions.
+    if state.borrow().revision != revision {
+        schedule_sync(state);
+        return;
+    }
+
+    let (pane_rects, placements) = {
+        let state = state.borrow();
+        // Consult the authoritative sets only for dirty views. Copying all
+        // ready background tabs on every resize costs work even for one pane.
+        let pane_rects = PaneRects::new(state.tree.as_ref(), local, gap, |(id, rect)| {
             let (width, height) = rounded_native_size(rect.width, rect.height, scale)?;
             let shift = preview
                 .filter(|(shifted, _, _)| *shifted == id)
@@ -1510,23 +1558,17 @@ fn sync(state: &Rc<RefCell<State>>) {
             let y = (origin.1 + rect.y + shift.1 + caption_offset) * scale;
             (x.is_finite() && y.is_finite())
                 .then_some((id, (x.round() as i32, y.round() as i32, width, height)))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut parent_screen = POINT { x: 0, y: 0 };
-    let parent_screen_origin = unsafe { ClientToScreen(parent, &mut parent_screen) }
-        .as_bool()
-        .then_some((parent_screen.x, parent_screen.y));
-
-    let placements = {
-        let state = state.borrow();
-        dirty
-            .into_iter()
+        });
+        let placements = state
+            .dirty
+            .iter()
+            .copied()
             .filter_map(|id| {
                 let view = state.views.get(&id)?;
-                let rect = pane_rects.get(&id).copied();
-                let show = !hidden
-                    && ready.contains(&id)
-                    && visible.contains(&id)
+                let rect = pane_rects.get(id);
+                let show = !state.hidden
+                    && state.visible.contains(&id)
+                    && state.ready.contains(&id)
                     && rect.is_some()
                     && view.presentation_permit.load(Ordering::Acquire);
                 let applied = view.applied.get();
@@ -1565,8 +1607,12 @@ fn sync(state: &Rc<RefCell<State>>) {
                     presentation_permit: view.presentation_permit.clone(),
                 })
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (pane_rects, placements)
     };
+    // Reuse the backing table. Clear before the first visibility/position
+    // call so native reentry and failed placements can enqueue new work.
+    state.borrow_mut().dirty.clear();
 
     // Hide first so a replacement pane can never reveal the old tab's last
     // frame. `apply` normally did this synchronously; this also retries any
@@ -1590,12 +1636,12 @@ fn sync(state: &Rc<RefCell<State>>) {
             (width * scale).round() as i32,
             (height * scale).round() as i32,
         );
-        for (id, rect) in &pane_rects {
+        for (id, rect) in pane_rects.iter() {
             if caption_offset > 0.0
                 || cut.is_some()
-                || preview.is_some_and(|(shifted, _, _)| shifted == *id)
+                || preview.is_some_and(|(shifted, _, _)| shifted == id)
             {
-                clip_to_stage(state, *id, *rect, stage, radius);
+                clip_to_stage(state, id, rect, stage, radius);
             }
         }
     }
@@ -1614,8 +1660,7 @@ fn sync(state: &Rc<RefCell<State>>) {
     });
     if travelling {
         if let Ok(mut current) = state.try_borrow_mut() {
-            let visible = current.visible.clone();
-            current.dirty.extend(visible);
+            current.invalidate_visible();
         }
         schedule_sync(state);
     }
@@ -1625,7 +1670,7 @@ fn sync(state: &Rc<RefCell<State>>) {
 /// the card's shadow on the pages, for as long as the card is out; and puts
 /// it back as it was when it is not. A fullscreen page stays above all.
 fn settle_card(state: &Rc<RefCell<State>>) {
-    let (parent, card, chrome, clip, pages, away, moving) = {
+    let (parent, card, chrome, clip, away, moving) = {
         let Ok(mut state) = state.try_borrow_mut() else {
             return;
         };
@@ -1642,21 +1687,28 @@ fn settle_card(state: &Rc<RefCell<State>>) {
             }
             None => (0.0, false),
         };
-        let pages: Vec<(HWND, Option<PhysicalRect>)> = state
-            .views
-            .values()
-            .map(|view| {
-                let applied = view.applied.get();
-                let shown = applied.window_visible == Some(true);
-                (view.container, applied.container_rect.filter(|_| shown))
-            })
-            .collect();
+        // The normal horizontal layout has no sidebar card. Only enumerate
+        // resident controllers when we actually need to stack or cast one.
+        let card = state
+            .card
+            .filter(|_| state.fullscreen.is_none())
+            .map(|card| {
+                let pages = state
+                    .views
+                    .values()
+                    .map(|view| {
+                        let applied = view.applied.get();
+                        let shown = applied.window_visible == Some(true);
+                        (view.container, applied.container_rect.filter(|_| shown))
+                    })
+                    .collect::<Vec<_>>();
+                (card, pages)
+            });
         (
             state.parent,
-            state.card.filter(|_| state.fullscreen.is_none()),
+            card,
             state.chrome,
             state.card_clip.clone(),
-            pages,
             away,
             moving,
         )
@@ -1664,7 +1716,7 @@ fn settle_card(state: &Rc<RefCell<State>>) {
     if moving {
         step_card(state);
     }
-    let Some(card) = card else {
+    let Some((card, pages)) = card else {
         if clip.is_some() {
             let lowered = chrome.is_none_or(|chrome| {
                 super::sidebar_card::is_live(chrome)
@@ -2201,6 +2253,92 @@ fn draw_indicator(
 #[cfg(test)]
 mod tests {
     use super::{placement_delta, AppliedPlacement, PlacementDelta};
+
+    #[test]
+    fn single_pane_and_split_geometry_match_the_shared_layout() {
+        use super::{rounded_native_size, split, HashMap, ItemId, Pane, PaneRects, Rect};
+
+        let a = ItemId::generate();
+        let b = ItemId::generate();
+        let c = ItemId::generate();
+        let mut tree = Pane::Leaf(a);
+        for leaves in 1..=3 {
+            if leaves == 2 {
+                assert!(tree.split(a, b, split::Axis::Row, false));
+            } else if leaves == 3 {
+                assert!(tree.split(b, c, split::Axis::Col, true));
+            }
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for width in [0.2, 640.0, 1127.5] {
+                    let local = Rect::new(0.0, 0.0, width, 684.0);
+                    let physical = |(id, rect): (ItemId, Rect)| {
+                        let (w, h) = rounded_native_size(rect.width, rect.height, scale)?;
+                        Some((
+                            id,
+                            (
+                                (rect.x * scale).round() as i32,
+                                (rect.y * scale).round() as i32,
+                                w,
+                                h,
+                            ),
+                        ))
+                    };
+                    let actual = PaneRects::new(Some(&tree), local, 8.0, physical);
+                    let expected = split::layout(&tree, local, 8.0)
+                        .into_iter()
+                        .filter_map(physical)
+                        .collect::<HashMap<_, _>>();
+                    assert_eq!(actual.iter().collect::<HashMap<_, _>>(), expected);
+                    for id in [a, b, c] {
+                        assert_eq!(actual.get(id), expected.get(&id).copied());
+                    }
+                    if leaves == 1 {
+                        assert_eq!(actual.split.capacity(), 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resize_reuses_dirty_storage_and_only_marks_visible_or_retiring_panes() {
+        use super::{sync, HashSet, ItemId, Pane, Stage, HWND};
+
+        for count in [10, 30, 100, 4096] {
+            let stage = Stage::new(HWND::default(), 8.0, |_, _| {});
+            let ids: Vec<_> = (0..count).map(|_| ItemId::generate()).collect();
+            let (a, b, c, retry) = (ids[0], ids[1], ids[2], ids[3]);
+            let mut s = stage.state.borrow_mut();
+            s.ready.extend(ids);
+            s.tree = Some(Pane::Leaf(a));
+            s.hidden = false;
+            s.size = (1200.0, 800.0);
+            assert!(s.update_visibility(&[a]).is_empty());
+            let capacity = s.dirty.capacity();
+            drop(s);
+            for width in [680.0, 1240.0, 2558.0] {
+                sync(&stage.state);
+                let mut s = stage.state.borrow_mut();
+                assert!(s.dirty.is_empty());
+                assert_eq!(s.dirty.capacity(), capacity);
+                s.size.0 = width;
+                assert!(s.update_visibility(&[a]).is_empty());
+                assert_eq!(s.dirty, HashSet::from([a]));
+                assert_eq!(s.ready.len(), count);
+            }
+            let mut s = stage.state.borrow_mut();
+            s.dirty.insert(retry);
+            assert!(s.update_visibility(&[a, b]).is_empty());
+            assert_eq!(s.update_visibility(&[b, c]), vec![a]);
+            assert_eq!(s.dirty, HashSet::from([a, b, c, retry]));
+            s.dirty.clear();
+            assert_eq!(
+                s.update_visibility(&[]).into_iter().collect::<HashSet<_>>(),
+                HashSet::from([b, c])
+            );
+            assert_eq!(s.dirty, HashSet::from([b, c]));
+        }
+    }
 
     #[test]
     fn resource_visibility_keeps_pending_paint_and_uncertain_layouts_awake() {

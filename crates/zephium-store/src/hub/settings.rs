@@ -7,6 +7,32 @@ pub(crate) const MAX_SETTING_VALUE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_APP_SETTINGS: i64 = 128;
 
 impl Hub {
+    /// Only UI preferences may leave the store. Avoid loading other settings
+    /// into memory and enforce the same byte bound as individual readback.
+    pub(crate) fn preference_snapshot(
+        &self,
+    ) -> rusqlite::Result<std::collections::HashMap<String, String>> {
+        let keys = zephium_core::preferences::KEYS;
+        let slots = std::iter::repeat_n("?", keys.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT key, value FROM settings WHERE key IN ({slots})
+             AND length(CAST(value AS BLOB)) <= {MAX_SETTING_VALUE_BYTES}"
+        );
+        let mut statement = self.meta.prepare_cached(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(keys.iter()))?;
+        let mut result = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            if let (Ok(key), Ok(value)) = (row.get::<_, String>(0), row.get::<_, String>(1)) {
+                if keys.contains(&key.as_str()) {
+                    result.insert(key, value);
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub(crate) fn app_setting(&mut self, key: &str) -> Option<String> {
         match self.app_setting_readback(key) {
             zephium_core::ports::store::AppSettingReadback::Value(value) => Some(value),

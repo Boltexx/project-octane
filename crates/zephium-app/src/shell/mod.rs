@@ -859,6 +859,9 @@ impl Shell {
             Command::Profiles { reply } => {
                 let _ = reply.try_send(self.profiles_view());
             }
+            Command::TabLifecycle { reply } => {
+                let _ = reply.try_send(self.tab_lifecycle());
+            }
             Command::Close(id) => {
                 let _ = self.operation_close(id);
             }

@@ -336,6 +336,8 @@ pub(crate) struct FakeEngine {
     reject_create_dispatch: std::sync::atomic::AtomicBool,
     reject_navigation_dispatch: std::sync::atomic::AtomicBool,
     reject_discard_dispatch: std::sync::atomic::AtomicBool,
+    reject_discard_probe: std::sync::atomic::AtomicBool,
+    suspends_hidden_views: std::sync::atomic::AtomicBool,
     reject_native_dispatch: std::sync::atomic::AtomicBool,
     native_favicons: std::sync::atomic::AtomicBool,
     cannot_mute: std::sync::atomic::AtomicBool,
@@ -926,7 +928,13 @@ impl Engine for FakeEngine {
     }
     fn probe_discard_safety(&self, id: ItemId, probe: DiscardProbeId) -> bool {
         self.log(format!("probe-discard {id} {}", probe.0));
-        true
+        !self
+            .reject_discard_probe
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn suspends_hidden_views(&self) -> bool {
+        self.suspends_hidden_views
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     fn discard_view(&self, id: ItemId, probe: DiscardProbeId) -> bool {
         self.log(format!("discard {id} {}", probe.0));

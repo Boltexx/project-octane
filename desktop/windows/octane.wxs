@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Octane Browser" Manufacturer="Project Octane" Version="$(var.Version)"
+           Language="1029" Codepage="1250" InstallerVersion="500" Scope="perUser"
+           UpgradeCode="2D5B7178-ABC7-4404-8484-26E18ACB829A">
+    <SummaryInformation Description="Octane Browser $(var.Version)" Manufacturer="Project Octane" Codepage="1250" />
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="V počítači už je novější verze prohlížeče Octane." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="Octane.ico" SourceFile="$(var.Release)\octane-browser-s2.ico" />
+    <Binary Id="OctaneIcon" SourceFile="$(var.Release)\octane-browser-s2.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Octane.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Keep the app and its shortcuts in user scope. The profile tree is
+         exclusively owned by the browser and never a component of this MSI. -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLDIR" Name="Octane Browser">
+          <Component Id="Browser" Guid="500E668A-EE9F-4A76-BCB9-EEC01500AC98">
+            <RegistryValue Root="HKCU" Key="Software\Project Octane\Installer" Name="Version"
+                           Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <File Id="OctaneExe" Source="$(var.Release)\Octane Browser.exe" />
+            <File Id="OctaneIconFile" Source="$(var.Release)\octane-browser-s2.ico" />
+            <Shortcut Id="OctaneMenu" Directory="ProgramMenuFolder" Name="Octane Browser"
+                      Description="Octane Browser" WorkingDirectory="INSTALLDIR"
+                      Target="[#OctaneExe]" Icon="Octane.ico">
+              <ShortcutProperty Key="System.AppUserModel.ID" Value="ProjectOctane.Browser" />
+            </Shortcut>
+            <RemoveFolder Id="RemoveApp" Directory="INSTALLDIR" On="uninstall" />
+          </Component>
+          <Directory Id="Licenses" Name="licenses">
+            <Component Id="License" Guid="946C88C4-156B-4CE3-AE2B-FD979F71C236">
+              <RegistryValue Root="HKCU" Key="Software\Project Octane\Installer" Name="License"
+                             Type="integer" Value="1" KeyPath="yes" />
+              <File Id="MPL" Source="$(var.Release)\licenses\Zephium-MPL-2.0.txt" />
+              <RemoveFolder Id="RemoveLicenses" Directory="Licenses" On="uninstall" />
+            </Component>
+            <Directory Id="Blocker" Name="blocker">
+              <Component Id="BlockerLicense" Guid="F07367C5-BF87-4036-9209-55F859CC2C3F">
+                <RegistryValue Root="HKCU" Key="Software\Project Octane\Installer" Name="BlockerLicense"
+                               Type="integer" Value="1" KeyPath="yes" />
+                <File Id="CC" Source="$(var.Release)\licenses\blocker\CC-BY-SA-3.0.txt" />
+                <File Id="GPL" Source="$(var.Release)\licenses\blocker\GPL-3.0.txt" />
+                <File Id="Notice" Source="$(var.Release)\licenses\blocker\NOTICE.txt" />
+                <RemoveFolder Id="RemoveBlocker" Directory="Blocker" On="uninstall" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Octane" Title="Octane Browser" Level="1">
+      <ComponentRef Id="Browser" />
+      <ComponentRef Id="License" />
+      <ComponentRef Id="BlockerLicense" />
+    </Feature>
+
+    <UI>
+      <TextStyle Id="OctaneBody" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="OctaneHeading" FaceName="Segoe UI" Size="14" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="OctaneBody" />
+      <Dialog Id="Welcome" Width="358" Height="218" Title="Octane Browser">
+        <Control Id="Brand" Type="Icon" IconSize="48" X="16" Y="14" Width="36" Height="36" Text="OctaneIcon" />
+        <Control Id="Heading" Type="Text" X="62" Y="17" Width="274" Height="22" Transparent="yes"
+                 Text="{\OctaneHeading}Octane Browser" />
+        <Control Id="Version" Type="Text" X="63" Y="41" Width="260" Height="14" Text="Verze [ProductVersion]  /  Windows 64-bit" />
+        <Control Id="Location" Type="Text" X="18" Y="70" Width="324" Height="44"
+                 Text="Prohlížeč se nainstaluje jen pro váš účet do složky [INSTALLDIR]" />
+        <Control Id="Data" Type="Text" X="18" Y="117" Width="322" Height="45"
+                 Text="Před instalací zavřete všechna okna Octane. Stávající profily zůstanou zachované. Po dokončení otevřete Octane Browser z nabídky Start." />
+        <Control Id="Rule" Type="Line" X="0" Y="169" Width="358" Height="1" />
+        <Control Id="Install" Type="PushButton" X="176" Y="182" Width="84" Height="23" Default="yes" Text="&amp;Instalovat">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="268" Y="182" Width="74" Height="23" Cancel="yes" Text="&amp;Zrušit">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Progress" Width="358" Height="96" Title="Octane Browser" Modeless="yes">
+        <Control Id="Status" Type="Text" TabSkip="no" X="16" Y="14" Width="320" Height="21" Text="Probíhá instalace Octane Browser…" />
+        <Control Id="Bar" Type="ProgressBar" X="16" Y="40" Width="326" Height="12" ProgressBlocks="no">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Action" Type="Text" X="16" Y="62" Width="326" Height="23">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Done" Width="358" Height="122" Title="Octane Browser">
+        <Control Id="Heading" Type="Text" X="16" Y="15" Width="326" Height="23" Text="{\OctaneHeading}Instalace je hotová" />
+        <Control Id="Start" Type="Text" X="16" Y="45" Width="326" Height="28" Text="Octane Browser najdete v nabídce Start." />
+        <Control Id="Finish" Type="PushButton" X="257" Y="84" Width="85" Height="23" Default="yes" Cancel="yes" Text="&amp;Dokončit">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="Welcome" After="CostFinalize" Condition="NOT Installed AND NOT REMOVE" />
+        <Show Dialog="Progress" Before="ExecuteAction" Condition="NOT Installed AND NOT REMOVE" />
+        <Show Dialog="Done" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

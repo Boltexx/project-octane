@@ -2062,6 +2062,21 @@ fn permission_setting_readback_distinguishes_missing_value_and_unavailable() {
 }
 
 #[test]
+fn app_settings_snapshot_is_ordered_and_omits_non_frame_values() {
+    let store = SqliteStore::in_memory().unwrap();
+    assert!(store.preference_snapshot().is_empty());
+    assert!(store.set_app_setting("keymap".into(), "internal".into()));
+    assert!(store.set_app_setting("performance.after".into(), "15".into()));
+    assert!(store.set_app_setting("appearance".into(), "dark".into()));
+    let values = store.preference_snapshot();
+    assert_eq!(values.len(), 2);
+    assert_eq!(values["performance.after"], "15");
+    assert_eq!(values["appearance"], "dark");
+    assert!(store.set_app_setting("appearance".into(), "light".into()));
+    assert_eq!(store.preference_snapshot()["appearance"], "light");
+}
+
+#[test]
 fn app_settings_roundtrip() {
     let store = SqliteStore::in_memory().unwrap();
     assert_eq!(store.app_setting("keymap"), None);

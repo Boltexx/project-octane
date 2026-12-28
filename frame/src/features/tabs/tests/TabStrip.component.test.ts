@@ -219,6 +219,55 @@ test("only selection and resizing reveal a distant tab while ordinary wheels scr
   expect(list.querySelectorAll("[data-zephium-tab-id]")).toHaveLength(15);
 });
 
+test.each([10, 30, 100])(
+  "background updates keep the %i-tab order and present synchronously",
+  async (count) => {
+    await tabs.init();
+    project(count, 0);
+    const screen = await render(TabStrip, { onSelect: tabs.activate });
+    const last = String(count - 1);
+    const order = tabs.tabRows();
+    const first = order[0]!.tab;
+    const row = screen.container.querySelector(`[data-zephium-tab-id="${last}"]`)!;
+    const label = row.querySelector("[data-zephium-tab-label]")!;
+    for (let i = 0; i < 200; i++) {
+      emitNativeEvent(
+        "tabChanged",
+        tabFixture({
+          id: last,
+          title: `Background ${i}`,
+          projection_revision: revision(++version),
+        }),
+      );
+      flushSync();
+    }
+    expect(tabs.tabRows()).toBe(order);
+    expect(order[0]!.tab).toBe(first);
+    expect(label.textContent).toBe("Background 199");
+    expect(tabs.activeTab()).toBe(first);
+    const presented = tabFixture({
+      id: last,
+      title: "Committed",
+      url: "https://committed.example/",
+      projection_revision: revision(++version),
+    });
+    emitNativeEvent("presentationTab", { tab: presented, active: last });
+    // Native reads these attributes in the same dispatch, before a tick.
+    expect(row.isConnected).toBe(true);
+    expect(row.getAttribute("data-selected")).toBe("true");
+    expect(row.getAttribute("data-zephium-tab-url")).toBe(presented.url);
+    expect(row.getAttribute("data-zephium-projection-revision")).toBe(
+      presented.projection_revision,
+    );
+    expect(label.textContent).toBe(presented.title);
+    expect(tabs.tabRows()).toBe(order);
+    expect(tabs.activeTab()).toBe(presented);
+    emitNativeEvent("tabChanged", { ...presented, title: "Duplicate" });
+    flushSync();
+    expect(label.textContent).toBe(presented.title);
+  },
+);
+
 test.each([false, true])(
   "tab edits keep one native projection with reduced motion %s",
   async (reduce) => {
