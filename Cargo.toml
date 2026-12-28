@@ -14,8 +14,8 @@ exclude = [
 version = "0.1.0"
 edition = "2021"
 license = "MPL-2.0"
-authors = ["crynta"]
-repository = "https://github.com/zephium/zephium"
+authors = ["Project Octane <info@project-octane.com>", "crynta", "Zephium contributors"]
+repository = "https://github.com/Boltexx/project-octane"
 
 [workspace.dependencies]
 zephium-agentic = { path = "crates/zephium-agentic", version = "=0.1.0" }

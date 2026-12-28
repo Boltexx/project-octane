@@ -1,12 +1,16 @@
 # Octane Browser
 
 <p align="center">
-  <img src=".github/assets/edenium-logo.png" width="112" height="112" alt="Octane Browser logo" />
+  <img src="assets/brand/octane-s2.svg" width="112" height="112" alt="Octane Browser logo" />
 </p>
 
-Octane Browser is the browser project of Project Octane. Formerly called Edenium, it is an independent fork of [Zephium Browser](https://github.com/zephium-browser/Zephium), with a custom browser interface and the existing Zephium Rust/Tauri browser runtime.
+Octane Browser is an independent, open-source web browser developed by Project Octane. It focuses on privacy, security, performance, and customization. Each browser profile has its own extensions, site permissions, and network settings.
 
-Windows builds from 1.4.1 store browser profiles in `%APPDATA%\OctaneBrowserData`. The first launch renames the existing `%APPDATA%\app.edenium` folder automatically and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups). The release runs independently of Zephium accounts and hosted Work services. The 1.6.0 Windows x64 MSI registers Octane as an available browser and adds [signed Octane updates](docs/octane-windows-releases.md). Versions through 1.4.2 require one manual MSI upgrade.
+[Download the latest Windows release](https://github.com/Boltexx/project-octane/releases/latest) or read about [signed updates](docs/octane-windows-releases.md). If you are upgrading from 1.4.2 or earlier, run the MSI once under the same Windows account.
+
+## Profiles and privacy
+
+Since 1.4.1, Octane stores Windows profiles in `%APPDATA%\OctaneBrowserData`. On first launch, Octane migrates the former Edenium profile folder from `%APPDATA%\app.edenium` and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups).
 
 In 1.7.0, open the shield beside the address bar to check [site protection](docs/adblock.md), pause or resume blocking for this host and hide individual elements. **Settings → Privacy** shows the installed filter lists, update status and blocked requests. Open site details to reset a single permission. Extension upgrades preserve the site restrictions of each profile.
 
@@ -27,10 +31,16 @@ pnpm -C desktop build
 
 The Windows executable is `target/release/Octane Browser.exe`. The desktop bundle is produced by Tauri under `target/release/bundle/`. Build artifacts and dependency caches are ignored by Git.
 
-Run the [Windows regression suite](docs/edenium-windows-qa.md) before publishing a build. Use the [Octane release procedure](docs/octane-windows-releases.md) for the installable MSI, release signatures and rollback kit. The inherited Zephium release workflows are restricted to the upstream repository.
+Run the [Windows regression suite](docs/edenium-windows-qa.md) before publishing a build. Use the [Octane release procedure](docs/octane-windows-releases.md) for the installable MSI, release signatures and rollback kit.
 
-## Upstream and licensing
+## Contributing and contact
 
-The browser runtime and inherited source remain attributed to Zephium and its contributors. The existing `LICENSE`, bundled filter-list licenses, and notices are retained. The Zephium name and logo are not licensed under the upstream MPL; this fork uses the Octane Browser name and its own original logo. See `assets/blocker-seed/v1/NOTICE` for bundled filter-list attribution.
+Read the [contribution guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md). Use [GitHub Issues](https://github.com/Boltexx/project-octane/issues) for bugs and feature requests. Report vulnerabilities privately using the [security policy](SECURITY.md).
 
-This project is not affiliated with or endorsed by the Zephium maintainer. Upstream source: <https://github.com/zephium-browser/Zephium>.
+Contact Project Octane at [info@project-octane.com](mailto:info@project-octane.com).
+
+## Acknowledgements and licensing
+
+Octane Browser began as a fork of [Zephium Browser](https://github.com/zephium-browser/Zephium). We thank crynta and the Zephium contributors for the Rust and Tauri browser runtime and other code that Octane continues to use. Project Octane develops and releases the browser independently, without affiliation with or endorsement by Zephium.
+
+The source is available under the [Mozilla Public License 2.0](LICENSE). The license does not grant rights to the Zephium name or logo. Octane uses its own branding. See the [filter list notices](assets/blocker-seed/v1/NOTICE) for attribution and separate licenses.

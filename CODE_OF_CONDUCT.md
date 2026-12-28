@@ -1,8 +1,8 @@
-# Code of Conduct
+# Project Octane Code of Conduct
 
 ## Our Pledge
 
-We as members, contributors, and leaders pledge to make participation in the Zephium community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, religion, or sexual identity and orientation.
+We as members, contributors, and leaders pledge to make participation in the Project Octane community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, religion, or sexual identity and orientation.
 
 We pledge to act and interact in ways that contribute to an open, welcoming, diverse, inclusive, and healthy community.
 
@@ -36,16 +36,18 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the maintainer at **info@zephium.app**. All complaints will be reviewed and investigated promptly and fairly. The maintainer is obligated to respect the privacy and security of the reporter of any incident.
+To report harassment, abuse, or other unacceptable behavior, email the Project Octane maintainer privately at [info@project-octane.com](mailto:info@project-octane.com). Please keep personal details out of public issues.
+
+The maintainer will review and investigate reports promptly and fairly and protect the privacy and safety of anyone who reports an incident.
 
 ## Enforcement Guidelines
 
 The maintainer will follow these Community Impact Guidelines in determining the consequences for any action they deem in violation of this Code of Conduct:
 
-1. **Correction** -A private, written warning, with clarity around the nature of the violation and why it was inappropriate. A public apology may be requested.
-2. **Warning** -A warning with consequences for continued behavior. No interaction with the people involved for a specified period. Violating these terms may lead to a temporary or permanent ban.
-3. **Temporary Ban** -A temporary ban from any sort of interaction or public communication with the community for a specified period.
-4. **Permanent Ban** -A permanent ban from any sort of public interaction within the community.
+1. **Correction** — A private, written warning explaining the violation and why it was inappropriate. A public apology may be requested.
+2. **Warning** — A warning with consequences for continued behavior. No interaction with the people involved for a specified period. Violating these terms may lead to a temporary or permanent ban.
+3. **Temporary Ban** — A temporary ban from any sort of interaction or public communication with the community for a specified period.
+4. **Permanent Ban** — A permanent ban from any sort of public interaction within the community.
 
 ## Attribution
 
