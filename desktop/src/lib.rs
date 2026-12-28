@@ -3620,6 +3620,7 @@ async fn site_permissions(
 fn site_permission_set(
     caller: WebviewWindow,
     shell: State<'_, Handle>,
+    expected_profile: String,
     origin: String,
     kind: zephium_ipc::SitePermissionKindView,
     decision: Option<zephium_ipc::SitePermissionDecisionView>,
@@ -3628,9 +3629,15 @@ fn site_permission_set(
     use zephium_ipc::SitePermissionKindView as View;
     if !authorize(&caller, CallerPolicy::Main, "site_permission_set")
         || shutdown_started(caller.app_handle())
+        || !bounded(&expected_profile, MAX_ITEM_ID_BYTES)
     {
         return rejected_operation();
     }
+    let Some(expected_profile) =
+        ProfileId::parse(&expected_profile).filter(|id| id.to_string() == expected_profile)
+    else {
+        return rejected_operation();
+    };
     let Ok(origin) = zephium_core::permissions::PageOrigin::parse_exact(&origin) else {
         return rejected_operation();
     };
@@ -3654,6 +3661,7 @@ fn site_permission_set(
         caller.app_handle(),
         &shell,
         Command::SetSitePermission {
+            expected_profile,
             origin,
             kind,
             decision,

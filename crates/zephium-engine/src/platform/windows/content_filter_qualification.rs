@@ -220,6 +220,22 @@ impl Fixture {
                         "globalThis.usefulExecuted = (globalThis.usefulExecuted || 0) + 1;"
                             .to_owned(),
                     )
+                } else if path.starts_with("/stream/") {
+                    if path.starts_with("/stream/useful") {
+                        allows.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        blocks.fetch_add(1, Ordering::Relaxed);
+                    }
+                    ("text/event-stream", "data: received\n\n".to_owned())
+                } else if path.starts_with("/events") {
+                    ("text/html", r#"<!doctype html><title>EventSource fixture</title><script>
+                        globalThis.streams = {};
+                        for (const id of ['useful', 'tracking']) {
+                            const source = new EventSource('/stream/' + id);
+                            source.onmessage = event => { streams[id] = event.data; source.close(); };
+                            source.onerror = () => { streams[id] = 'error'; source.close(); };
+                        }
+                    </script>"#.to_owned())
                 } else if path.starts_with("/strict") {
                     ("text/html", "<!doctype html><title>Strict CSP fixture</title><h1>Useful content</h1><div id='first'>First target</div><div id='second'>Second target</div><script>globalThis.pageScriptRan=true</script>".to_owned())
                 } else if path.starts_with("/worker.js") {
@@ -299,12 +315,19 @@ fn policy() -> (Arc<WorkerBlocker>, Arc<ContentRules>) {
         )
         .read_to_string(&mut text)
         .unwrap();
-        sources.push(PolicySource::new(
-            SourceId::new(name).unwrap(),
-            SourceFormat::Standard,
-            Arc::from(text),
-        ));
+        let id = SourceId::new(name).unwrap();
+        let trusted = zephium_blocker::official_source_trusts_scriptlets(&id);
+        let source = PolicySource::new(id, SourceFormat::Standard, Arc::from(text));
+        sources.push(if trusted {
+            source.trusting_scriptlets()
+        } else {
+            source
+        });
     }
+    compile_policy(sources)
+}
+
+fn compile_policy(sources: Vec<PolicySource>) -> (Arc<WorkerBlocker>, Arc<ContentRules>) {
     let worker = WorkerBlocker::start(StaticPolicyCatalog::new(sources).unwrap()).unwrap();
     let (tx, rx) = mpsc::channel();
     assert_eq!(
@@ -323,6 +346,219 @@ fn policy() -> (Arc<WorkerBlocker>, Arc<ContentRules>) {
         panic!("seed compilation failed")
     };
     (worker, rules)
+}
+
+#[test]
+#[ignore = "physical WebView2 with isolated loopback fixture; run alone"]
+fn native_event_source_follows_filter_and_pause() {
+    let fixture = Fixture::start();
+    let (worker, rules) = compile_policy(vec![PolicySource::new(
+        SourceId::new("stream-test").unwrap(),
+        SourceFormat::Standard,
+        Arc::from("/stream/*$xmlhttprequest\n@@/stream/useful$xmlhttprequest\n"),
+    )]);
+    let policy = prepare(&rules).unwrap();
+    let pause = crate::platform::content_pause::ContentPause::default();
+    let counter: zephium_core::blocker::BlockedLoadCounter = Arc::default();
+    pause.set_statistics(counter.clone());
+    let profile = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let mut context = wry::WebContext::new(Some(profile.path().to_owned()));
+    let top = crate::platform::top_document::TopDocument::default();
+    let committed = top.clone();
+    let loaded = Rc::new(Cell::new(false));
+    let event = loaded.clone();
+    let view = WebViewBuilder::new_with_web_context(&mut context)
+        .with_visible(true)
+        .with_focused(false)
+        .with_devtools(false)
+        .with_on_page_load_handler(move |phase, _| {
+            event.set(matches!(phase, wry::PageLoadEvent::Finished));
+        })
+        .with_navigation_event_handler(move |event| {
+            if event.phase == wry::NavigationEventPhase::Committed {
+                committed.committed(&event.url);
+            }
+        })
+        .build_as_child(&host)
+        .unwrap();
+    let registration =
+        install_scoped_on_view(&view, &policy, &pause, &Default::default(), &top).unwrap();
+    for (round, paused) in [false, true, false].into_iter().enumerate() {
+        pause.set(paused);
+        loaded.set(false);
+        view.load_url(&format!("{}/events?round={round}", fixture.origin))
+            .unwrap();
+        until(|| loaded.get(), 15);
+        until(
+            || evaluate(&view, "Object.keys(globalThis.streams || {}).length") == 2,
+            10,
+        );
+        let streams = evaluate(&view, "globalThis.streams");
+        assert_eq!(streams["useful"], "received");
+        assert_eq!(
+            streams["tracking"],
+            if paused { "received" } else { "error" }
+        );
+    }
+    assert_eq!(fixture.allowed_hits.load(Ordering::Relaxed), 3);
+    assert_eq!(fixture.blocked_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(counter.0.load(Ordering::Relaxed), 2);
+    registration.retire().unwrap();
+    drop(view);
+    assert_eq!(
+        worker.shutdown_until(Instant::now() + Duration::from_secs(5)),
+        BlockerShutdownOutcome::Clean
+    );
+}
+
+#[test]
+#[ignore = "physical WebView2 with offline synthetic player; run alone"]
+fn native_youtube_seed_filters_player_only_when_active() {
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows_core::HSTRING;
+    use zephium_core::blocker::{scriptlet_program_with_pauses, BlockerSite};
+
+    const PAGE: &str = "https://www.youtube.com/watch?v=fixture";
+    let player = json!({
+        "videoDetails": {"videoId":"fixture", "title":"Test video"},
+        "playabilityStatus":{"status":"OK"},
+        "streamingData":{"formats":[{"itag":18}]},
+        "adPlacements":[{"id":"placement"}],
+        "adSlots":[{"id":"slot"}],
+        "playerAds":[{"id":"ad"}]
+    });
+    let html = r#"<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
+        <script>
+        var ytInitialPlayerResponse = PLAYER;
+        const early = JSON.stringify(ytInitialPlayerResponse);
+        (async () => {
+            const get = name => fetch('/youtubei/v1/' + name + '?prettyPrint=false', {
+                method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}'
+            });
+            const text = await (await get('player')).text();
+            const parsed = await (await get('player')).json();
+            const watch = await (await get('get_watch')).text();
+            const xhr = await new Promise((resolve, reject) => {
+                const req = new XMLHttpRequest();
+                req.open('POST', '/youtubei/v1/player?prettyPrint=false');
+                req.onload = () => resolve(req.responseText);
+                req.onerror = () => reject(new Error('XHR failed'));
+                req.send('{}');
+            });
+            globalThis.results = {early, text, parsed, watch, xhr};
+        })().catch(error => { globalThis.results = {error: String(error)}; });
+        </script>"#
+        .replace("PLAYER", &player.to_string());
+    let (worker, rules) = policy();
+    let program = rules.cosmetics().unwrap().scriptlet_program().unwrap();
+    let site = BlockerSite::from_url(PAGE).unwrap();
+    let host = Host::new();
+    for paused in [true, false] {
+        let profile = tempfile::tempdir().unwrap();
+        let mut context = wry::WebContext::new(Some(profile.path().to_owned()));
+        let source = scriptlet_program_with_pauses(&program, paused.then_some(&site));
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            // No DNS resolution or indirect proxy access if a handler fails.
+            .with_additional_browser_args(r#"--no-proxy-server --host-resolver-rules="MAP * ~NOTFOUND" --disable-background-networking"#)
+            .with_initialization_script_for_main_only(source, false)
+            .with_focused(false)
+            .with_devtools(false)
+            .build_as_child(&host)
+            .unwrap();
+        // All requests are answered from memory, including the first HTML.
+        // No real YouTube resources, credentials or profile are involved.
+        let core = view.webview();
+        let core22: ICoreWebView2_22 = core.cast().unwrap();
+        let env = view.environment();
+        let document = html.clone();
+        let direct = player.to_string();
+        let nested = json!({"playerResponse":player, "other":"kept"}).to_string();
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            unsafe {
+                let mut uri = PWSTR::null();
+                args.Request()?.Uri(&mut uri)?;
+                let uri = webview2_com::take_pwstr(uri);
+                let (status, mime, body) = match uri.as_str() {
+                    PAGE => (200, "text/html", document.as_str()),
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false" => {
+                        (200, "application/json", direct.as_str())
+                    }
+                    "https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false" => {
+                        (200, "application/json", nested.as_str())
+                    }
+                    _ => (403, "text/plain", "fixture only"),
+                };
+                let stream = SHCreateMemStream(Some(body.as_bytes()));
+                let headers =
+                    HSTRING::from(format!("Content-Type: {mime}\r\nCache-Control: no-store"));
+                let response = env.CreateWebResourceResponse(
+                    stream.as_ref(),
+                    status,
+                    windows_core::w!("Fixture"),
+                    &headers,
+                )?;
+                args.SetResponse(&response)
+            }
+        }));
+        let mut token = 0;
+        unsafe {
+            core22
+                .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    windows_core::w!("*"),
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+                .unwrap();
+            core.add_WebResourceRequested(&handler, &mut token).unwrap();
+        }
+        view.load_url(PAGE).unwrap();
+        until(|| evaluate(&view, "!!globalThis.results") == true, 20);
+        let results = evaluate(&view, "globalThis.results");
+        unsafe { core.remove_WebResourceRequested(token).unwrap() };
+        assert_eq!(results["error"], Value::Null, "{results}");
+        // Inspect raw strings in Rust. A separate JSON.parse or Response.json
+        // rule in the same page must not mask leaked fields in response text.
+        let watch: Value = serde_json::from_str(results["watch"].as_str().unwrap()).unwrap();
+        assert_eq!(watch["other"], "kept");
+        for (name, value) in [
+            (
+                "early",
+                serde_json::from_str::<Value>(results["early"].as_str().unwrap()).unwrap(),
+            ),
+            (
+                "text",
+                serde_json::from_str::<Value>(results["text"].as_str().unwrap()).unwrap(),
+            ),
+            ("json", results["parsed"].clone()),
+            (
+                "xhr",
+                serde_json::from_str::<Value>(results["xhr"].as_str().unwrap()).unwrap(),
+            ),
+            ("watch", watch["playerResponse"].clone()),
+        ] {
+            if paused {
+                assert_eq!(value, player, "paused {name}");
+                continue;
+            }
+            for key in ["videoDetails", "playabilityStatus", "streamingData"] {
+                assert_eq!(value[key], player[key], "{name} {key}");
+            }
+            for key in ["adPlacements", "adSlots", "playerAds"] {
+                assert!(
+                    value
+                        .get(key)
+                        .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+                    "{name} {key}: {value}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        worker.shutdown_until(Instant::now() + Duration::from_secs(5)),
+        BlockerShutdownOutcome::Clean
+    );
 }
 
 #[test]

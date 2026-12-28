@@ -1,8 +1,8 @@
 # Octane Browser on Windows
 
-## Updating from 1.4.2
+## Updating to 1.7.0
 
-Close Octane and run `Octane-Browser-1.6.0-x64.msi` once under the same
+Installed versions from 1.6.0 can use Settings > About once 1.7.0 is the latest public release. For the first upgrade from 1.4.2 or earlier, close Octane and run `Octane-Browser-1.7.0-x64.msi` once under the same
 Windows account. The per-user upgrade replaces the program. It keeps
 `%APPDATA%\OctaneBrowserData` separate from the installer. Close all windows
 and wait for the process to exit before [backing up the whole folder](octane-performance.md#profile-migration-and-backups).
@@ -29,7 +29,7 @@ The client retrieves
 [the Windows release envelope](https://github.com/Boltexx/project-octane/releases/latest/download/octane-windows-x64.json).
 It verifies the embedded payload signature, checks the product, target and
 strictly increasing three-part version, derives the MSI URL for that tag,
-then checks the MSI signature and its signed filename and version. The
+limits HTTPS redirects to the project release path and GitHub asset servers, then checks the MSI signature and its signed filename and version. The
 installer is checked again after orderly shutdown. The signing key used
 by Octane releases is separate from Windows Authenticode. The current MSI
 has no Authenticode certificate.
@@ -51,27 +51,32 @@ and check the version against the executable. In PowerShell from the project
 root, supply the public release notes as a UTF-8 file. Use a fresh destination.
 
 ```powershell
-.\desktop\windows\sign-release.ps1 -Msi target\Octane-Browser-1.6.0-x64.msi -Notes target\octane-notes-1.6.0.md -OutputDirectory target\signed-1.6.0
-$env:OCTANE_RELEASE_DIR = (Resolve-Path target\signed-1.6.0).Path
+.\desktop\windows\sign-release.ps1 -Msi target\Octane-Browser-1.7.0-x64.msi -Notes target\octane-notes-1.7.0.md -OutputDirectory target\release-1.7.0
+$env:OCTANE_RELEASE_DIR = (Resolve-Path target\release-1.7.0).Path
 cargo test --locked -p zephium-desktop --lib -- --ignored --exact updates::channel::tests::verify_release_kit
 ```
 
 The test checks the real local release and rejects modified content, equal
 versions and downgrades. Stop on failure. Publish a stable GitHub Release
-on the matching source tag `v1.6.0` with these three assets only.
+on the matching source tag `v1.7.0` with these three assets only.
 
-- `Octane-Browser-1.6.0-x64.msi`
-- `Octane-Browser-1.6.0-x64.msi.sig`
+- `Octane-Browser-1.7.0-x64.msi`
+- `Octane-Browser-1.7.0-x64.msi.sig`
 - `octane-windows-x64.json`
 
 Keep each asset name and tag unchanged. Set the stable release as latest.
 The release companion `desktop/windows/publish-release.mjs` takes the mode
-(`--verify` or `--publish`), version, commit ID and SHA-256 digests of the
+(`--verify`, `--push` or `--publish`), version, commit ID and SHA-256 digests of the
 Git bundle, MSI, JSON and MSI signature in that order. The verified source
-bundle belongs under `target/Octane-1.6.0.bundle` and the three assets under
-`target/release-1.6.0`. Use the versioned launcher prepared on the release
-machine. The publish mode requires a public repository and authenticated
-Git access. With GitHub CLI signed in it checks the uploaded draft, publishes
+bundle belongs under `target/Octane-1.7.0.bundle` and the three assets under
+`target/release-1.7.0`. Use the versioned launcher prepared on the release
+machine. Both upload modes require a public repository and authenticated
+Git access. Use `target/Push-Octane-1.7.0.cmd` to push only the verified
+source and tag. Select that tag in GitHub Releases, paste the contents of
+`target/octane-notes-1.7.0.md`, attach all three assets from
+`target/release-1.7.0` and publish a stable release as latest.
+
+The optional `--publish` mode also handles release creation. With GitHub CLI signed in it checks the uploaded draft, publishes
 it and checks the public downloads. Without that login it sends the source
 and tag, then prints instructions for completing the release in the browser.
 
@@ -81,14 +86,14 @@ Prepare this kit before removing an old installer. Use only the verified
 MSIs from the release workstation. It is local and stays outside Git.
 
 ```powershell
-.\desktop\windows\build-rollback.ps1 -PreviousMsi target\Octane-Browser-1.4.2-x64.msi -CurrentMsi target\Octane-Browser-1.6.0-x64.msi -OutputDirectory target\Octane-Rollback-1.6.0-to-1.4.2
-.\target\Octane-Rollback-1.6.0-to-1.4.2\Restore-Octane.ps1 -DryRun
+.\desktop\windows\build-rollback.ps1 -PreviousMsi target\Octane-Browser-1.6.0-x64.msi -CurrentMsi target\Octane-Browser-1.7.0-x64.msi -OutputDirectory target\Octane-Rollback-1.7.0-to-1.6.0
+.\target\Octane-Rollback-1.7.0-to-1.6.0\Restore-Octane.ps1 -DryRun
 ```
 
-The default is verification only. For a deliberate return to 1.4.2, close
+The default is verification only. For a deliberate return to 1.6.0, close
 Octane, back up the entire profile and run the generated script with
 `-Restore`. Read the confirmation carefully. The script checks the installed
-version and both package hashes, removes the matching 1.6.0 installation and
-installs the retained 1.4.2 MSI. If the older installation fails it attempts
-to reinstall 1.6.0. This procedure restores application files only. Older
+version and both package hashes, removes the matching 1.7.0 installation and
+installs the retained 1.6.0 MSI. If the older installation fails it attempts
+to reinstall 1.7.0. This procedure restores application files only. Older
 versions may be unable to use newer profile data.

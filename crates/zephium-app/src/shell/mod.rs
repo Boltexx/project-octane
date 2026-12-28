@@ -739,6 +739,7 @@ impl Shell {
                     return;
                 }
                 if let Command::SetSitePermission {
+                    expected_profile,
                     origin,
                     kind,
                     decision,
@@ -746,6 +747,7 @@ impl Shell {
                 {
                     if let Some(mut completion) = self.begin_site_permission_change(
                         operation_id.clone(),
+                        *expected_profile,
                         origin.clone(),
                         *kind,
                         *decision,

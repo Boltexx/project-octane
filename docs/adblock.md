@@ -2,10 +2,12 @@
 
 ## Status and release scope
 
-The desktop implements network blocking, static cosmetic hiding, per-site pause,
-and personal element hiding on macOS and Windows. The quick menu exposes site
-controls and the picker; Privacy settings owns the live profile toggle, source
-refresh, and retry. Rust owns durable state and exact operation settlement.
+The desktop implements network blocking, static cosmetic hiding, per-site pause
+and personal element hiding. In 1.7.0 the toolbar shield opens site controls
+in place of the bookmarks row. Pause and resume reload the matching tab.
+Settings > Privacy shows the installed list source, rule count and refresh
+status. Regular profiles can also see blocked request totals for today and
+the last seven days. Private windows skip these statistics.
 
 macOS native fixtures and the isolated browser QA build have been exercised.
 Windows protection has been measured on physical hardware; the Windows engine
@@ -38,8 +40,13 @@ Brave's exact browser rules. For YouTube, the compiler admits uBlock Origin's
 legacy JSONPath operations used by its active quick-fix rules. It derives a
 player marker only from active trusted rules that both edit player requests and
 strip the marker from comment requests. The marker is added to those request
-objects before the trusted edits run. This path has not yet been qualified in a
-live Windows YouTube session.
+objects before the trusted edits run. On www.youtube.com the compiler also
+derives narrowly scoped player and get_watch response rules from the active
+trusted fetch and XHR rules. This covers raw text and nested player metadata
+before the page parses the response. The generic Firefox-only quick fix
+remains excluded. The isolated Windows test uses the real bundled lists and
+synthetic player data. It cannot certify live playback, server-inserted ads
+or subsequent YouTube changes.
 
 ## Ownership and startup
 
@@ -160,11 +167,16 @@ for a matcher lock. Values and evaluation work are bounded. Matcher/budget or
 response-construction errors fail open and increment aggregate health counters.
 Blocked responses are empty `403 Blocked`, with `Cache-Control: no-store`.
 
-Document-sourced stylesheet, image, media, font, script, XHR, fetch and beacon
+Document-sourced stylesheet, image, media, font, script, XHR, EventSource, fetch and beacon
 contexts are represented. Top/subdocument navigation, WebSockets, object/other
 contexts, service workers and already-running shared-worker requests are not
 intercepted by the current adapter. Registering environment worker requests on
 every tab would multiply synchronous work; they need a future environment owner.
+
+EventSource follows the same filtering and exception rules as XHR. A paused
+destination cannot disable protection for the previous protected document
+before commit. Choosing to continue past a blocked page permits its own
+origin and does not exempt unrelated embedded frames.
 
 WebView2 does not supply the initiating frame URL in this callback. Each view
 instead keeps the HTTP(S) main document it last committed, and every request it

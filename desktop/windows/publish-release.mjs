@@ -13,7 +13,7 @@ const remote = "https://github.com/" + repo + ".git";
 const [mode, version, tip, archiveHash, msiHash, jsonHash, sigHash] =
   process.argv.slice(2);
 if (
-  !["--verify", "--publish"].includes(mode) ||
+  !["--verify", "--push", "--publish"].includes(mode) ||
   !/^\d+\.\d+\.\d+$/.test(version) ||
   !/^[0-9a-f]{40}$/.test(tip)
 )
@@ -156,6 +156,18 @@ async function publish(notes) {
       }
     }
   }
+  if (mode === "--push") {
+    console.log(
+      "Source and tag verified. No GitHub Release has been created by this command.\n" +
+        "Open https://github.com/" +
+        repo +
+        "/releases/new and select " +
+        tag +
+        ". Upload all three files from " +
+        dir,
+    );
+    return;
+  }
   if (
     spawnSync("gh", ["auth", "status", "--hostname", "github.com"], {
       stdio: "ignore",
@@ -256,7 +268,7 @@ try {
   console.log(
     "Local source and signed release assets match the release launcher.",
   );
-  if (mode === "--publish") await publish(notes);
+  if (mode !== "--verify") await publish(notes);
 } catch (error) {
   console.error(error.cause?.code || error.message);
   process.exitCode = 1;

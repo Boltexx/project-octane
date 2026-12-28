@@ -21,6 +21,7 @@ export async function list(origin?: string): Promise<SitePermissionsView | null>
 
 /** Changes one decision; null forgets it so the site asks again. */
 export async function set(
+  expectedProfile: string,
   origin: string,
   kind: SitePermissionKindView,
   decision: SitePermissionDecisionView | null,
@@ -30,6 +31,9 @@ export async function set(
   } catch {
     // The admission still settles; only its disposition may be missed.
   }
-  const result = await settle(commands.sitePermissionSet(origin, kind, decision), 10_000);
+  const result = await settle(
+    commands.sitePermissionSet(expectedProfile, origin, kind, decision),
+    10_000,
+  );
   return result.outcome === "applied" || result.outcome === "no_op";
 }

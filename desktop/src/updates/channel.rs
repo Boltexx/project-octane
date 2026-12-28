@@ -105,12 +105,45 @@ fn verified_manifest(bytes: &[u8], current: &str) -> Result<Option<Release>, Str
     }))
 }
 
-pub(super) async fn check(current: &str) -> Result<Option<Release>, String> {
-    let client = reqwest::Client::builder()
+fn allowed_redirect(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match url.host_str() {
+        Some("github.com") => url
+            .path()
+            .starts_with("/Boltexx/project-octane/releases/download/"),
+        Some(
+            "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "objects-origin.githubusercontent.com"
+            | "github-releases.githubusercontent.com",
+        ) => true,
+        _ => false,
+    }
+}
+
+pub(super) fn client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .user_agent(concat!("OctaneBrowser/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > 5 || !allowed_redirect(attempt.url()) {
+                attempt.error("unexpected release redirect")
+            } else {
+                attempt.follow()
+            }
+        }))
+}
+
+pub(super) async fn check(current: &str) -> Result<Option<Release>, String> {
+    let client = client()
         .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .map_err(|_| "release transport unavailable")?;
     let mut response = client
@@ -122,6 +155,13 @@ pub(super) async fn check(current: &str) -> Result<Option<Release>, String> {
         .map_err(|_| "could not contact the release channel")?
         .error_for_status()
         .map_err(|_| "release channel unavailable")?;
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .content_length()
+            .is_some_and(|len| len > LIMIT as u64)
+    {
+        return Err("invalid release channel response".into());
+    }
     let mut data = Vec::new();
     while let Some(bytes) = response
         .chunk()
@@ -174,11 +214,7 @@ impl Release {
         // attempt may have left this version behind.
         path.persist(&dst)
             .map_err(|_| "could not finalize installer")?;
-        let system = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .ok_or("Windows directory unavailable")?;
-        std::process::Command::new(system.join(r"System32\msiexec.exe"))
+        std::process::Command::new(installer_path()?)
             .arg("/i")
             .arg(&dst)
             .args(["/passive", "/norestart", "OCTANEUPDATE=1"])
@@ -186,6 +222,21 @@ impl Release {
             .map_err(|_| "Windows Installer did not start")?;
         Ok(())
     }
+}
+
+fn installer_path() -> Result<std::path::PathBuf, String> {
+    use std::os::windows::ffi::OsStringExt;
+    // Resolve the native system directory independently of inherited environment variables.
+    let mut buf = [0u16; 512];
+    // SAFETY: the binding passes the full length of this writable slice to Windows.
+    let len =
+        unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) }
+            as usize;
+    if len == 0 || len >= buf.len() {
+        return Err("Windows directory unavailable".into());
+    }
+    let dir = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+    Ok(dir.join("msiexec.exe"))
 }
 
 fn is_msi(bytes: &[u8]) -> bool {
@@ -201,6 +252,34 @@ pub(super) fn cleanup_installer(pending: &Path, current: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installer_uses_the_native_system_directory() {
+        let exe = installer_path().unwrap();
+        assert!(exe.is_absolute() && exe.is_file());
+        assert!(exe.ends_with("msiexec.exe"));
+    }
+
+    #[test]
+    fn updates_redirect_only_to_octane_releases_or_github_asset_servers() {
+        for url in [
+            "https://github.com/Boltexx/project-octane/releases/download/v1.7.0/octane-windows-x64.json",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/x?sig=test",
+            "https://objects.githubusercontent.com/release",
+        ] {
+            assert!(allowed_redirect(&url.parse().unwrap()), "{url}");
+        }
+        for url in [
+            "https://github.com/other/project-octane/releases/download/v1.7.0/file",
+            "https://github.com/Boltexx/project-octane/releases/download/../edit",
+            "https://release-assets.githubusercontent.com.invalid/test",
+            "http://objects.githubusercontent.com/test",
+            "https://objects.githubusercontent.com:9443/test",
+            "https://user@github-releases.githubusercontent.com/test",
+            "https://127.0.0.1/test",
+        ] {
+            assert!(!allowed_redirect(&url.parse().unwrap()), "{url}");
+        }
+    }
     #[test]
     fn only_canonical_three_part_msi_versions_are_comparable() {
         for v in [
@@ -236,6 +315,12 @@ mod tests {
         let signed = std::fs::read(dir.join("octane-windows-x64.json")).unwrap();
         let release = verified_manifest(&signed, "0.0.0").unwrap().unwrap();
         let v = &release.version;
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{}.sig", asset(v))))
+                .unwrap()
+                .trim(),
+            release.signature
+        );
         assert!(verified_manifest(&signed, v).unwrap().is_none());
         assert!(verified_manifest(&signed, "255.255.65535")
             .unwrap()

@@ -21,14 +21,22 @@ pub(super) fn store_client() -> Result<reqwest::Client, String> {
                 .iter()
                 .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
         });
-        if attempt.previous().len() >= 5 || !google {
-            attempt.stop()
+        let url = attempt.url();
+        if attempt.previous().len() >= 5
+            || !google
+            || url.scheme() != "https"
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            attempt.error("invalid Store redirect")
         } else {
             attempt.follow()
         }
     });
     reqwest::Client::builder()
         .https_only(true)
+        .referer(false)
         .redirect(policy)
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
@@ -276,6 +284,13 @@ pub(super) fn stage(
             .version()
             .ok_or("The extension has no valid version.")?
             .to_owned();
+        if !from_file
+            && existing.is_some_and(|entry| {
+                !entry.sideloaded && store::compare_versions(&version, &entry.version).is_lt()
+            })
+        {
+            return Err("The Store returned an older version of this extension.".into());
+        }
         let name = manifest.name().unwrap_or_else(|| id.to_string());
         let description = manifest.description().unwrap_or_default().to_owned();
         let access = existing
@@ -447,8 +462,9 @@ pub(in crate::webext) fn confirm(
         );
     }
     if let Some(current) = registry.extensions.iter().find(|entry| entry.id == id) {
-        pending.entry.access = current.access.clone();
         pending.entry.enabled = current.enabled;
+        pending.entry.pinned = current.pinned;
+        pending.entry.native_messaging_granted &= current.native_messaging_granted;
     }
     let packages = extensions.packages(&id);
     if let Err(error) = publish(&packages, &pending) {
@@ -489,12 +505,21 @@ pub(in crate::webext) fn take_pending(
 }
 
 fn review_is_current(pending: &Pending, registry: &crate::webext::Registry) -> bool {
-    pending.previous
-        == registry
-            .extensions
-            .iter()
-            .find(|entry| entry.id == pending.entry.id)
-            .map(|entry| (entry.install.clone(), entry.source.clone()))
+    let current = registry
+        .extensions
+        .iter()
+        .find(|entry| entry.id == pending.entry.id);
+    match (pending.previous.as_ref(), current) {
+        (None, None) => true,
+        (Some((install, source)), Some(entry)) => {
+            // The Windows manifest was narrowed during preparation. Changing
+            // the registry label alone cannot change that manifest.
+            entry.install == *install
+                && entry.source == *source
+                && entry.access == pending.entry.access
+        }
+        _ => false,
+    }
 }
 
 /// Stores what a package was installed from, so it can be rebuilt when the
@@ -1278,6 +1303,11 @@ mod tests {
             extensions: vec![installed],
         };
         assert!(review_is_current(&update.pending, &current));
+        current.extensions[0].access = crate::webext::Access::Sites {
+            sites: vec!["example.org".to_owned()],
+        };
+        assert!(!review_is_current(&update.pending, &current));
+        current.extensions[0].access = crate::webext::Access::All;
         current.extensions[0].source.push_str("changed");
         assert!(!review_is_current(&update.pending, &current));
         current.extensions[0].source = update.pending.previous.as_ref().unwrap().1.clone();

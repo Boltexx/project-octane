@@ -8,10 +8,11 @@ mod qualification;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT,
@@ -33,7 +34,7 @@ use zephium_core::blocker::{
 };
 
 const FILTER_PATTERNS: [PCWSTR; 2] = [windows_core::w!("https://*"), windows_core::w!("http://*")];
-const FILTER_CONTEXTS: [COREWEBVIEW2_WEB_RESOURCE_CONTEXT; 8] = [
+const FILTER_CONTEXTS: [COREWEBVIEW2_WEB_RESOURCE_CONTEXT; 9] = [
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
@@ -41,6 +42,7 @@ const FILTER_CONTEXTS: [COREWEBVIEW2_WEB_RESOURCE_CONTEXT; 8] = [
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
 ];
 const FILTER_REGISTRATION_COUNT: usize = FILTER_PATTERNS.len() * FILTER_CONTEXTS.len();
@@ -744,7 +746,10 @@ fn resource_type(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Option<NetworkRe
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => Some(NetworkResourceType::Media),
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => Some(NetworkResourceType::Font),
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => Some(NetworkResourceType::Script),
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => {
+        // WebView2 can expose EventSource either separately or under XHR.
+        // Keep the same list rules and exceptions for both classifications.
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+        | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE => {
             Some(NetworkResourceType::XmlHttpRequest)
         }
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => Some(NetworkResourceType::Fetch),
@@ -1161,6 +1166,25 @@ mod tests {
     }
 
     #[test]
+    fn event_streams_use_the_same_rules_as_xhr_on_both_schemes() {
+        let context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE;
+        assert_eq!(
+            resource_type(context),
+            Some(NetworkResourceType::XmlHttpRequest)
+        );
+        for scheme in 0..FILTER_PATTERNS.len() {
+            let start = scheme * FILTER_CONTEXTS.len();
+            assert_eq!(
+                (start..start + FILTER_CONTEXTS.len())
+                    .filter_map(filter_registration)
+                    .filter(|(_, registered)| *registered == context)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn exactly_typed_requests_do_not_depend_on_top_level_source() {
         let request = NetworkRequest::source_independent(
             "https://cdn.example/script.js",
@@ -1211,7 +1235,7 @@ mod tests {
 
     #[test]
     fn native_filters_subscribe_only_to_exact_request_contexts() {
-        assert_eq!(FILTER_REGISTRATION_COUNT, 16);
+        assert_eq!(FILTER_REGISTRATION_COUNT, 18);
         for index in 0..FILTER_REGISTRATION_COUNT {
             let (_, context) = filter_registration(index).expect("filter tuple disappeared");
             assert!(resource_type(context).is_some());
@@ -1230,7 +1254,7 @@ mod tests {
         // retiring the prior one. Pin both sides here: every registration owns
         // one exact add/remove per tuple, so retiring the old cohort leaves the
         // replacement cohort's reference effective.
-        assert_eq!(FILTER_REGISTRATION_COUNT, 16);
+        assert_eq!(FILTER_REGISTRATION_COUNT, 18);
         for index in 0..FILTER_REGISTRATION_COUNT {
             assert!(filter_registration(index).is_some());
         }

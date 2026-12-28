@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
   import type {
     SitePermissionDecisionView,
@@ -28,6 +28,9 @@
   let loaded = $state(false);
   let busy = $state<string | null>(null);
   let failed = $state(false);
+  const owner = $derived(tabs.profile()?.id);
+  const privateWindow = $derived(tabs.profile()?.kind === "incognito");
+  let generation = 0;
 
   let groups = $derived(
     (view?.kinds ?? [])
@@ -49,27 +52,47 @@
           { value: "block", label: m.permission_block() },
         ];
 
-  async function load() {
-    view = await sitePermissions.list();
+  async function load(mine: number) {
+    const next = await sitePermissions.list();
+    if (mine !== generation) return;
+    view = next?.profile === owner ? next : null;
     loaded = true;
   }
 
   async function change(entry: SitePermissionView, decision: SitePermissionDecisionView | null) {
-    if (busy !== null) return;
+    if (busy !== null || !view || view.private) return;
+    const mine = generation;
     busy = key(entry);
-    failed = !(await sitePermissions.set(entry.origin, entry.kind, decision));
-    await load();
+    const applied = await sitePermissions.set(view.profile, entry.origin, entry.kind, decision);
+    if (mine !== generation) return;
+    failed = !applied;
+    await load(mine);
+    if (mine !== generation) return;
     busy = null;
   }
 
-  onMount(() => void load());
+  $effect(() => {
+    busy = null;
+    failed = false;
+    view = null;
+    loaded = false;
+    if (!owner || privateWindow) return;
+    void load(++generation);
+    return () => {
+      generation++;
+    };
+  });
 </script>
 
-<div class="site-settings" data-setting="privacy.site-settings" aria-busy={!loaded || undefined}>
-  {#if loaded && view === null}
-    <p class="note">{m.site_settings_unavailable()}</p>
-  {:else if view?.private}
+<div
+  class="site-settings"
+  data-setting="privacy.site-settings"
+  aria-busy={(!loaded && !privateWindow) || undefined}
+>
+  {#if privateWindow || view?.private}
     <p class="note">{m.site_settings_private()}</p>
+  {:else if loaded && view === null}
+    <p class="note">{m.site_settings_unavailable()}</p>
   {:else if loaded}
     {#if groups.length === 0}
       <p class="note">{m.site_settings_empty()}</p>

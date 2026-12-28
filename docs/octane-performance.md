@@ -148,7 +148,7 @@ Use a Windows x64 development machine with locked project dependencies, the
 WiX assembly through `-WixDll`. Run from the repository root in PowerShell.
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.6.0'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.7.0'
 pnpm -C desktop exec tauri build --features custom-protocol --no-bundle --no-sign
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
 .\desktop\windows\build-installer.ps1

@@ -4,6 +4,7 @@ import { render } from "vitest-browser-svelte";
 import type {
   BookmarkCall,
   BookmarkResponse,
+  BlockerStatusView,
   DownloadView,
   WebExtensionView,
 } from "$shared/ipc/bindings";
@@ -19,6 +20,9 @@ import { webext } from "$domain/webext";
 import TopChromeStage from "./TopChromeStage.svelte";
 
 const native = vi.hoisted(() => ({
+  protection: null as BlockerStatusView | null,
+  setProtected: vi.fn(async (_enabled: boolean) => true),
+  refresh: vi.fn(async () => {}),
   downloads: [] as DownloadView[],
   pinned: [] as WebExtensionView[],
   edit: vi.fn(async () => true),
@@ -37,6 +41,19 @@ const native = vi.hoisted(() => ({
   profileMenu: vi.fn(async () => true),
   historyMenu: vi.fn(async () => true),
 }));
+
+vi.mock("$domain/blocker", async (original) => {
+  const domain = await original<typeof import("$domain/blocker")>();
+  return {
+    ...domain,
+    blocker: {
+      ...domain.blocker,
+      status: () => native.protection ?? domain.blocker.status(),
+      refresh: native.refresh,
+    },
+    blockerSites: { ...domain.blockerSites, setProtected: native.setProtected },
+  };
+});
 
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -67,6 +84,7 @@ vi.mock("$shared/ipc/bindings", async () => {
 });
 
 afterEach(() => {
+  native.protection = null;
   native.downloads = [];
   native.pinned = [];
   uiCommands.dispose();
@@ -79,6 +97,74 @@ afterEach(() => {
 });
 
 let snapshot = 2;
+
+function siteProtection(paused = false, profile = "profile-1", privateSession = false) {
+  return {
+    protection: "active",
+    applied_enabled: true,
+    desired_enabled: true,
+    preference: "authoritative",
+    site: {
+      context: { tab: "tab-1", profile, site: "docs.example", revision: "1" },
+      ready: true,
+      busy: false,
+      private_session: privateSession,
+      paused,
+      hides: [],
+    },
+  } as unknown as BlockerStatusView;
+}
+
+test.each([true, false])(
+  "the shield shows protection before changing it, paused %s",
+  async (paused) => {
+    native.protection = siteProtection(paused);
+    const screen = await openChrome();
+    await page.viewport(640, 220);
+    const shield = screen.getByRole("button", { name: /Ad & tracker protection/u });
+    const chrome = screen.container.querySelector<HTMLElement>(".horizon-chrome")!;
+    await shield.click();
+    expect(native.refresh).toHaveBeenCalledOnce();
+    expect(native.setProtected).not.toHaveBeenCalled();
+    const panel = screen.getByRole("group", { name: "Site protection" });
+    await expect
+      .element(panel)
+      .toHaveTextContent(paused ? "Paused on this site" : "Protection active");
+    await expect.element(panel).toHaveFocus();
+    expect(chrome.getBoundingClientRect().height).toBe(112);
+    expect(chrome.scrollWidth).toBe(chrome.clientWidth);
+    expect(panel.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(112);
+    await panel
+      .getByRole("button", { name: paused ? "Resume & reload" : "Pause & reload" })
+      .click();
+    expect(native.setProtected).toHaveBeenCalledExactlyOnceWith(paused);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(panel).not.toBeInTheDocument();
+    await expect.element(shield).toHaveFocus();
+    expect(chrome.querySelector("[data-zephium-bookmarks-bar]")).not.toBeNull();
+  },
+);
+
+test("the shield refuses a stale profile after a switch", async () => {
+  native.protection = siteProtection(false, "other");
+  const screen = await openChrome();
+  await expect
+    .element(screen.getByRole("button", { name: /Ad & tracker protection/u }))
+    .toBeDisabled();
+});
+
+test("private protection shows its temporary scope and a failed change", async () => {
+  native.protection = siteProtection(false, "profile-1", true);
+  native.setProtected.mockResolvedValueOnce(false);
+  const screen = await openChrome("incognito");
+  await screen.getByRole("button", { name: /Ad & tracker protection/u }).click();
+  const panel = screen.getByRole("group", { name: "Site protection" });
+  await expect.element(panel).toHaveTextContent("Private");
+  await panel.getByRole("button", { name: "Pause & reload" }).click();
+  await expect.element(panel).toHaveTextContent("Couldn't change blocking.");
+  await panel.getByRole("button", { name: "Close site protection" }).click();
+  await expect.element(panel).not.toBeInTheDocument();
+});
 
 async function openChrome(
   kind: "default" | "incognito" = "default",

@@ -33,14 +33,16 @@ fn query(shell: &mut Shell, origin: Option<PageOrigin>) -> zephium_ipc::SitePerm
 fn a_private_profile_lists_nothing_and_reads_nothing() {
     let store = Arc::new(FakeStore::default());
     let (mut shell, _engine, _screen, operations, _queue) = ready(store.clone());
-    make_private(&mut shell);
+    let profile = make_private(&mut shell);
     let view = query(&mut shell, None);
+    assert_eq!(view.profile, profile.to_string());
     assert!(view.private && view.entries.is_empty());
     assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
 
     shell.handle(Command::Operation {
         operation_id: "private-change".into(),
         command: Box::new(Command::SetSitePermission {
+            expected_profile: profile,
             origin: origin("https://meet.example"),
             kind: SitePermissionKind::Camera,
             decision: Some(RememberedPagePermission::Allow),
@@ -58,12 +60,41 @@ fn a_private_profile_lists_nothing_and_reads_nothing() {
 }
 
 #[test]
+fn decisions_from_a_previous_profile_cannot_change_the_new_profile() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, engine, _screen, operations, _queue) = ready(store.clone());
+    let previous = ProfileId::generate();
+    let initial_calls = engine.popup_sites.lock().unwrap().len();
+    for kind in [SitePermissionKind::Popups, SitePermissionKind::Camera] {
+        shell.handle(Command::Operation {
+            operation_id: format!("stale-{kind:?}"),
+            command: Box::new(Command::SetSitePermission {
+                expected_profile: previous,
+                origin: origin("https://meet.example"),
+                kind,
+                decision: Some(RememberedPagePermission::Allow),
+            }),
+        });
+    }
+    let outcomes = operations.lock().unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes
+        .iter()
+        .all(|op| op.outcome == OperationOutcome::Rejected
+            && op.reason == OperationReason::InvalidScope));
+    assert_eq!(engine.popup_sites.lock().unwrap().len(), initial_calls);
+    assert!(store.popup_sites.lock().unwrap().is_empty());
+    assert!(store.page_permission_load_calls.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_kind_this_platform_does_not_keep_is_refused() {
     let store = Arc::new(FakeStore::default());
     let (mut shell, _engine, _screen, operations, _queue) = ready(store.clone());
     shell.handle(Command::Operation {
         operation_id: "midi".into(),
         command: Box::new(Command::SetSitePermission {
+            expected_profile: shell.windows.focused().unwrap().profile,
             origin: origin("https://synth.example"),
             kind: SitePermissionKind::Midi,
             decision: Some(RememberedPagePermission::Allow),
@@ -115,6 +146,7 @@ fn allowing_pop_ups_from_a_blocked_card_is_saved_and_reaches_the_engine() {
     shell.handle(Command::Operation {
         operation_id: "block".into(),
         command: Box::new(Command::SetSitePermission {
+            expected_profile: profile,
             origin: origin("https://mail.example"),
             kind: SitePermissionKind::Popups,
             decision: Some(RememberedPagePermission::Deny),
@@ -292,6 +324,7 @@ mod catalog {
         shell.handle(Command::Operation {
             operation_id: "block-camera".into(),
             command: Box::new(Command::SetSitePermission {
+                expected_profile: shell.windows.focused().unwrap().profile,
                 origin: origin("https://meet.example"),
                 kind: SitePermissionKind::Camera,
                 decision: Some(RememberedPagePermission::Deny),

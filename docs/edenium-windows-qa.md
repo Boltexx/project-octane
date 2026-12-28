@@ -21,7 +21,8 @@ pnpm -C frame test:component OctaneStart TopChrome Shell.component.test.ts Windo
     HistoryPage HistoryPanel DownloadsList DownloadStatus ProfilesLook ProfilesPage ProfileDeletion `
     ResourceMonitor PerformancePage SettingsNavigation SettingsNewTab StartupPages NotesPage KeyboardPage WindowsPrivacy `
     ClearBrowsingData ClearSiteData WebExtensionManager ExtensionRow WebExtensionReview `
-    ProxyRows WindowsProfileProxy SidebarNotice ImportBrowserData AboutPage AboutLinksWindows UpdateCards --testTimeout 30000
+    ProxyRows WindowsProfileProxy SidebarNotice ImportBrowserData AboutPage AboutLinksWindows UpdateCards `
+    SitePanel SiteSettings SiteDetails BlockerShield ProtectionControls PrivacyPage HidingBar --testTimeout 30000
 cargo test --locked -p zephium-core -p zephium-store -p zephium-engine -p zephium-webext --lib
 cargo test --locked -p zephium-desktop --lib
 cargo test --locked -p zephium-app --lib top_bar_keeps_the_window_width
@@ -51,6 +52,41 @@ substitution is used.
 The command above checks the release surfaces. Running `pnpm -C frame test:component`
 without file filters also exercises inherited Work and account components that
 are outside Octane Browser's release UI.
+
+## Site protection in 1.7.0
+
+Run the local tests on Windows with WebView2 and an ordinary user-owned NTFS
+checkout. The disk cache tests set an explicit Windows owner and ACL on their
+temporary directories. A restricted environment may refuse this operation.
+Keep the production ACL checks enabled.
+
+```powershell
+cargo test --locked -p zephium-blocker -p zephium-blocker-service --lib
+cargo test --locked -p zephium-blocker-update --features official-https --lib
+cargo test --locked -p zephium-engine --lib -- --ignored --test-threads=1 native_youtube_seed_filters_player_only_when_active native_event_source_follows_filter_and_pause
+$env:ZEPHIUM_PROTECTION_SITE = 'fixture'
+foreach ($mode in 'on','paused','off') {
+    $env:ZEPHIUM_PROTECTION_MODE = $mode
+    cargo test --locked -p zephium-engine --lib native_protection_qualification -- --ignored --nocapture --test-threads=1
+    if ($LASTEXITCODE) { throw "Protection test failed in $mode mode" }
+}
+```
+
+The YouTube test serves synthetic HTML and responses in memory and checks
+the initial player, fetch text and JSON, XHR text and a nested watch response.
+It preserves playback fields and repeats with protection paused. For a live
+check, update the lists in Settings > Privacy, wait for active protection,
+and reload a watch page. Check a fresh navigation and a second video opened
+in the same tab, including pre-roll, mid-roll, seeking and captions. Record
+the list version and whether Surfshark is active. Real ad delivery varies.
+
+Open the same extension in two profiles with different site access. Verify
+that a Store update retains each restriction. Reset a site permission to Ask
+in only one profile. In a private window, check that the regular profile's
+site choices and blocked totals are absent. Open and dismiss the toolbar
+shield and check that the top of the web page does not move.
+
+## Windows cookies
 
 The Windows cookie control runs a hidden WebView2 instance with a fresh data
 directory. With `--http-response` it receives a persistent HttpOnly cookie from

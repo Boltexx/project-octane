@@ -449,6 +449,8 @@ pub struct SitePermissionView {
 /// The focused profile's saved site decisions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SitePermissionsView {
+    /// The owner of these decisions. Edits must still match the focused profile.
+    pub profile: String,
     /// A private profile saves nothing; its list is always empty.
     pub private: bool,
     /// False when some decisions could not be read right now.

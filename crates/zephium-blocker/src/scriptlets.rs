@@ -194,7 +194,9 @@ fn resources() -> Vec<Resource> {
 /// data can still rebuild the current program without refetching the lists.
 pub(crate) fn fingerprint() -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"zephium-scriptlet-library-v1");
+    digest.update(b"zephium-scriptlet-library-v2");
+    digest.update(PLAYER_RESPONSE_PATHS.as_bytes());
+    digest.update(PLAYER_REQUEST.as_bytes());
     for scriptlet in HELPERS.iter().chain(SCRIPTLETS) {
         digest.update((scriptlet.name.len() as u64).to_be_bytes());
         digest.update(scriptlet.name.as_bytes());
@@ -382,6 +384,65 @@ pub(crate) struct Program {
     runs: Vec<String>,
 }
 
+// YouTube can hand the same player metadata to a script as text, before it
+// ever reaches JSON.parse or Response.json. Mirror the trusted pruning rule
+// for these specific first-party responses. Leave the video streams alone.
+const PLAYER_RESPONSE_PATHS: &str = "adPlacements adSlots playerAds \
+    playerResponse.adPlacements playerResponse.adSlots playerResponse.playerAds \
+    [].playerResponse.adPlacements [].playerResponse.adSlots [].playerResponse.playerAds \
+    playerResponses.[].adPlacements playerResponses.[].adSlots playerResponses.[].playerAds";
+const PLAYER_REQUEST: &str =
+    r"/^(?:https:\/\/www\.youtube\.com)?\/youtubei\/v1\/(?:player|get_watch)(?:[?#]|$)/";
+
+fn player_response_rules(rules: &[ScriptletRule]) -> Vec<String> {
+    // The generic JSON rule in Quick fixes is Firefox-only. Derive each
+    // transport separately from the active desktop player response rule.
+    // Keep parent-domain and multi-site exceptions for the original rule.
+    // A broad #@#+js() is also handled by the engine on the derived rule.
+    let exceptions: BTreeSet<_> = rules
+        .iter()
+        .filter_map(|rule| {
+            let (domains, body) = rule.line.split_once("#@#+js(")?;
+            (domains.is_empty()
+                || domains.split(',').any(|name| {
+                    matches!(
+                        name,
+                        "www.youtube.com" | "youtube.com" | "youtube.*" | "www.youtube.*"
+                    )
+                }))
+            .then_some(body)
+        })
+        .collect();
+    ["fetch", "xhr"]
+        .into_iter()
+        .filter_map(|transport| {
+            let prefix = format!("json-prune-{transport}-response,");
+            let active = rules.iter().any(|rule| {
+                if !rule.trusted {
+                    return false;
+                }
+                let Some(body) = rule.line.strip_prefix("www.youtube.com##+js(") else {
+                    return false;
+                };
+                let Some((fields, options)) = body
+                    .strip_prefix(&prefix)
+                    .and_then(|body| body.split_once(", , propsToMatch, "))
+                else {
+                    return false;
+                };
+                matches!(options, r"/\/player(\?|$)/)" | r"/\/player(?:\?.+)?$/)")
+                    && ["adSlots", "adPlacements"]
+                        .iter()
+                        .all(|field| fields.split_ascii_whitespace().any(|part| part == *field))
+                    && !exceptions.contains(body)
+            });
+            active.then(|| {
+                format!("www.youtube.com##+js({prefix} {PLAYER_RESPONSE_PATHS}, , propsToMatch, {PLAYER_REQUEST})")
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::CosmeticError> {
     if rules.len() > MAX_RULES {
         return Err(crate::CosmeticError::ResourceLimit);
@@ -408,6 +469,10 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
             &mut untrusted
         }
         .push(rule.line.as_str());
+    }
+    let response_rules = player_response_rules(rules);
+    if !response_rules.is_empty() {
+        trusted.extend(response_rules.iter().map(String::as_str));
     }
     let player_markers = youtube_player_markers(rules);
     let player_marker_rule = player_markers
@@ -462,7 +527,10 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
             .map(str::trim)
             .filter(|block| !block.is_empty())
             .collect();
-        blocks.sort_unstable();
+        // Response editors must capture the original JSON.parse. Otherwise
+        // a generic json-prune can remove the fields before the editor checks
+        // for changes and it returns the unmodified response text.
+        blocks.sort_unstable_by_key(|block| (block.contains("zephiumJsonPrune("), *block));
         let index = (!blocks.is_empty()).then(|| {
             let next = calls.len();
             *calls.entry(blocks.join("\n")).or_insert(next)
@@ -619,6 +687,43 @@ mod tests {
             assert_eq!(key_hash(key), page, "{key}");
             assert!(key_hash(key) < 1 << 53);
         }
+    }
+
+    #[test]
+    fn player_text_uses_active_trusted_rules_and_keeps_exceptions() {
+        let line = r"www.youtube.com##+js(json-prune-fetch-response, adPlacements adSlots, , propsToMatch, /\/player(\?|$)/)";
+        let official = rule(line, true);
+        let xhr = rule(&line.replace("fetch", "xhr"), true);
+        assert!(player_response_rules(&[rule(line, false)]).is_empty());
+        assert!(player_response_rules(&[rule(
+            &line.replace("www.youtube.com", "other.test"),
+            true
+        )])
+        .is_empty());
+        assert!(player_response_rules(&[rule(&line.replace("adSlots", ""), true)]).is_empty());
+        for scope in ["www.youtube.com", "youtube.com", "example.org,youtube.com"] {
+            let exception = line.replace("www.youtube.com##", &format!("{scope}#@#"));
+            assert!(player_response_rules(&[official.clone(), rule(&exception, false)]).is_empty());
+        }
+        let program = build(&[
+            official,
+            xhr,
+            rule("www.youtube.com##+js(json-prune, unrelated)", false),
+        ])
+        .unwrap()
+        .unwrap();
+        let calls = calls_for(&program, "www.youtube.com").unwrap();
+        let generic = calls.find("zephiumJsonPrune(").unwrap();
+        for name in [
+            "zephiumJsonPruneFetchResponse(",
+            "zephiumJsonPruneXhrResponse(",
+        ] {
+            assert!(calls.find(name).unwrap() < generic);
+        }
+        assert!(calls.contains("playerResponse.playerAds"));
+        assert!(calls.contains("get_watch"));
+        assert!(calls_for(&program, "m.youtube.com").is_none());
+        assert!(calls_for(&program, "unrelated.test").is_none());
     }
 
     #[test]

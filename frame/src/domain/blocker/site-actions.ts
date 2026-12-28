@@ -19,7 +19,17 @@ export async function setProtected(protect: boolean): Promise<boolean> {
   const context = status().site?.context;
   if (!context) return false;
   const done = applied(await changeSite(context, { kind: "pause", paused: !protect }));
-  if (done) void commands.tabsReload(context.tab);
+  // Settlement can outlive a tab or navigation. A durable change still counts
+  // as applied, but a different page must never be reloaded for it.
+  const current = status().site;
+  if (
+    done &&
+    current?.ready &&
+    current.context.profile === context.profile &&
+    current.context.tab === context.tab &&
+    current.context.site === context.site
+  )
+    void commands.tabsReload(context.tab).catch(() => {});
   return done;
 }
 

@@ -101,14 +101,16 @@ pub(super) async fn download(
     key: String,
     signature: String,
 ) -> Result<Artifact, String> {
-    // GitHub assets redirect to its CDN. HTTPS-only also applies to redirects;
-    // the embedded key, not the CDN hostname, authenticates the payload.
+    #[cfg(target_os = "windows")]
+    let client = super::channel::client();
+    #[cfg(not(target_os = "windows"))]
     let client = reqwest::Client::builder()
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(5));
+    let client = client
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .timeout(Duration::from_secs(15 * 60))
-        .redirect(reqwest::redirect::Policy::limited(5))
         .build()
         .map_err(|_| "update transport is unavailable")?;
     let mut response = client
@@ -118,6 +120,9 @@ pub(super) async fn download(
         .map_err(|_| "update download failed")?
         .error_for_status()
         .map_err(|_| "update server refused the download")?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err("incomplete update server response".into());
+    }
     if response
         .content_length()
         .is_some_and(|size| size > MAX_BYTES)

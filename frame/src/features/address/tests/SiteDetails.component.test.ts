@@ -16,6 +16,7 @@ const native = vi.hoisted(() => ({
 vi.mock("$domain/permissions", () => ({
   sitePermissions: { list: native.list, set: native.set },
 }));
+vi.mock("$domain/tabs", () => ({ tabs: { profile: () => ({ id: "p", kind: "default" }) } }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
   return mockBindings({
@@ -33,7 +34,7 @@ function view(
   entries: SitePermissionsView["entries"] = [],
   over: Partial<SitePermissionsView> = {},
 ): SitePermissionsView {
-  return { private: false, complete: true, kinds: KINDS, entries, ...over };
+  return { profile: "p", private: false, complete: true, kinds: KINDS, entries, ...over };
 }
 
 function pageOf(over: Partial<SitePage> = {}): SitePage {
@@ -114,8 +115,29 @@ test("each decision is a row with Allow and Block, and a press is written throug
   expect(native.set).not.toHaveBeenCalled();
 
   await camera.getByRole("radio", { name: "Block" }).click();
-  expect(native.set).toHaveBeenLastCalledWith("https://meet.example", "camera", "block");
+  expect(native.set).toHaveBeenLastCalledWith("p", "https://meet.example", "camera", "block");
   await expect.poll(() => native.list.mock.calls.length).toBe(2);
+});
+
+test("Ask removes one saved grant without resetting the other decisions", async () => {
+  native.list.mockResolvedValueOnce(view([CAMERA, GEO])).mockResolvedValue(view([GEO]));
+  const screen = await details();
+  const camera = screen.getByRole("radiogroup", { name: "Camera" });
+  await camera.getByRole("radio", { name: "Ask" }).click();
+  expect(native.set).toHaveBeenCalledExactlyOnceWith("p", "https://meet.example", "camera", null);
+  await expect.element(camera.getByRole("radio", { name: "Ask" })).toBeChecked();
+  await expect
+    .element(
+      screen.getByRole("radiogroup", { name: "Location" }).getByRole("radio", { name: "Block" }),
+    )
+    .toBeChecked();
+});
+
+test("a profile mismatch never exposes another profile's decisions", async () => {
+  native.list.mockResolvedValue(view([CAMERA], { profile: "other" }));
+  const screen = await details();
+  await expect.element(screen.getByText("Site settings are unavailable right now.")).toBeVisible();
+  await expect.element(screen.getByRole("radiogroup")).not.toBeInTheDocument();
 });
 
 test("pressing the choice a row already has changes nothing", async () => {
@@ -135,17 +157,19 @@ test("pop-ups allowed, then blocked, forget the allowance and keep their row", a
   await expect.element(group.getByRole("radio", { name: "Allow" })).toBeChecked();
   native.list.mockResolvedValue(view());
   await group.getByRole("radio", { name: "Block" }).click();
-  expect(native.set).toHaveBeenLastCalledWith("https://meet.example", "popups", null);
+  expect(native.set).toHaveBeenLastCalledWith("p", "https://meet.example", "popups", null);
+  await expect.element(group.getByRole("radio", { name: "Ask" })).not.toBeInTheDocument();
   await expect.poll(() => native.list.mock.calls.length).toBe(2);
   await expect.element(group.getByRole("radio", { name: "Block" })).toBeChecked();
 });
 
-test("a camera in use has a row, marked, with no choice made yet", async () => {
+test("a camera in use has a row that shows the default Ask", async () => {
   const screen = await details({
     page: pageOf({ capture: { camera: "active", microphone: "none" } }),
   });
   const camera = screen.getByRole("radiogroup", { name: "Camera" });
   await expect.element(camera).toBeVisible();
+  await expect.element(camera.getByRole("radio", { name: "Ask" })).toBeChecked();
   await expect.element(camera.getByRole("radio", { name: "Allow" })).not.toBeChecked();
   await expect.element(camera.getByRole("radio", { name: "Block" })).not.toBeChecked();
   await expect.element(screen.getByText("In use")).toBeVisible();
@@ -171,12 +195,29 @@ test("Reset permissions forgets every decision of this site and the section goes
   const screen = await details();
   await screen.getByRole("button", { name: "Reset permissions" }).click();
   await expect.poll(() => native.set.mock.calls.length).toBe(2);
-  expect(native.set).toHaveBeenCalledWith("https://meet.example", "camera", null);
-  expect(native.set).toHaveBeenCalledWith("https://meet.example", "popups", null);
+  expect(native.set).toHaveBeenCalledWith("p", "https://meet.example", "camera", null);
+  expect(native.set).toHaveBeenCalledWith("p", "https://meet.example", "popups", null);
   await expect.element(screen.getByRole("radiogroup")).not.toBeInTheDocument();
   await expect
     .element(screen.getByRole("button", { name: "Reset permissions" }))
     .not.toBeInTheDocument();
+});
+
+test("a pending reset stops on navigation without touching the new origin", async () => {
+  let release!: (result: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    release = resolve;
+  });
+  native.set.mockReturnValueOnce(pending);
+  native.list.mockResolvedValueOnce(view([CAMERA, GEO])).mockResolvedValue(view());
+  const screen = await details();
+  await screen.getByRole("button", { name: "Reset permissions" }).click();
+  await screen.rerender({ page: pageOf({ url: "https://second.example" }), open: true });
+  await expect.poll(() => native.list.mock.calls.length).toBe(2);
+  release(true);
+  await pending;
+  expect(native.set).toHaveBeenCalledExactlyOnceWith("p", "https://meet.example", "camera", null);
+  await expect.element(screen.getByRole("radiogroup")).not.toBeInTheDocument();
 });
 
 test("permissions that cannot be read are not shown as none", async () => {

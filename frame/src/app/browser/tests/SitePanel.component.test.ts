@@ -9,7 +9,6 @@ import { surface } from "$domain/surface";
 import { tabs } from "$domain/tabs";
 import Shell from "../Shell.svelte";
 
-vi.mock("../WorkWorkspace.svelte", async () => await import("./StageStub.svelte"));
 // The new tab's own figures read the blocker's stats; only the panel's
 // requests are under test here.
 vi.mock(
@@ -73,6 +72,7 @@ beforeEach(() => {
     },
   } as unknown as BlockerStatusView;
   native.list.mockResolvedValue({
+    profile: "p",
     private: false,
     complete: true,
     kinds: ["camera", "microphone", "geolocation", "popups"],
@@ -170,6 +170,7 @@ test("the shield and the switch are one row: the shield leads, what the switch d
 
 test("a page at its default zoom with no decisions has just the site, blocking and its data", async () => {
   native.list.mockResolvedValue({
+    profile: "p",
     private: false,
     complete: true,
     kinds: ["camera"],
@@ -312,12 +313,17 @@ test("nothing is read until the panel is opened", async () => {
   expect(native.refresh).toHaveBeenCalled();
 });
 
-test("Work has no address field, so no panel", async () => {
+test("an internal surface withdraws the open site's permission controls", async () => {
   const screen = await shell();
-  await expect.element(screen.getByRole("button", { name: "Site information" })).toBeVisible();
+  await screen.getByRole("button", { name: "Site information" }).click();
+  await expect.element(screen.getByRole("radiogroup", { name: "Camera" })).toBeVisible();
+  // Octane has no Work workspace, but a legacy surface event must still
+  // remove the previous site's permission panel.
   emitNativeEvent("uiCommand", "browser.work");
-  await expect.poll(() => screen.container.querySelector("[data-work-stage-stub]")).not.toBeNull();
+  await expect.poll(() => surface.currentPage()).toBe("work");
   await expect
-    .element(screen.getByRole("button", { name: /Site information|Utilities/u }))
+    .element(screen.getByRole("button", { name: "Site information" }))
     .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("radiogroup", { name: "Camera" })).not.toBeInTheDocument();
+  expect(native.set).not.toHaveBeenCalled();
 });

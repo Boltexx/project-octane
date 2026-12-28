@@ -763,6 +763,7 @@ pub enum Command {
     /// Changes or, with None, forgets one decision of the focused profile.
     /// Accepted only as an operation.
     SetSitePermission {
+        expected_profile: ProfileId,
         origin: zephium_core::permissions::PageOrigin,
         kind: zephium_core::permissions::SitePermissionKind,
         decision: Option<zephium_core::permissions::RememberedPagePermission>,

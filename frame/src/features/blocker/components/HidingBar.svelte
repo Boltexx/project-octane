@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hiding } from "$domain/blocker";
   import { tabs } from "$domain/tabs";
+  let { compact = false }: { compact?: boolean } = $props();
 
   let added = $derived(hiding.added());
   let last = $derived(added.at(-1));
@@ -27,7 +28,7 @@
 <svelte:window {onkeydown} />
 
 {#if hiding.isActive()}
-  <div class="hiding" role="status" aria-live="polite">
+  <div class="hiding" class:compact role="status" aria-live="polite">
     <span class="text">
       <span class="title"
         >Hiding elements{#if added.length > 0}<span class="count">{added.length}</span>{/if}</span
@@ -72,6 +73,19 @@
     min-width: 0;
   }
 
+  .compact {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 2px 6px;
+  }
+
+  .compact .text {
+    flex-direction: row;
+    gap: 12px;
+    align-items: center;
+  }
+
   .title {
     display: flex;
     align-items: center;
@@ -80,6 +94,10 @@
     font-size: var(--text-body);
     font-weight: 500;
     line-height: 18px;
+  }
+
+  .compact .title {
+    flex: none;
   }
 
   .count {

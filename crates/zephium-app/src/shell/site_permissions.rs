@@ -192,6 +192,7 @@ impl Shell {
         let kinds: Vec<_> = kinds().into_iter().map(kind_view).collect();
         if self.private_profile(profile) {
             let _ = reply.try_send(Some(SitePermissionsView {
+                profile: profile.to_string(),
                 private: true,
                 complete: true,
                 kinds,
@@ -216,6 +217,7 @@ impl Shell {
             let mut decisions = native.unwrap_or_default();
             decisions.extend(popups);
             let _ = reply.try_send(Some(SitePermissionsView {
+                profile: profile.to_string(),
                 private: false,
                 complete,
                 kinds,
@@ -265,6 +267,7 @@ impl Shell {
     pub(super) fn begin_site_permission_change(
         &mut self,
         operation_id: String,
+        expected_profile: ProfileId,
         origin: PageOrigin,
         kind: SitePermissionKind,
         decision: Option<RememberedPagePermission>,
@@ -275,7 +278,10 @@ impl Shell {
                 OperationReason::NoFocusedWindow,
             ));
         };
-        if self.private_profile(profile) || !kinds().contains(&kind) {
+        // A prompt or reset can outlive a profile switch. The caller can only
+        // constrain the focused profile, never select another one for editing.
+        if expected_profile != profile || self.private_profile(profile) || !kinds().contains(&kind)
+        {
             return Some(operation_result(
                 OperationOutcome::Rejected,
                 OperationReason::InvalidScope,

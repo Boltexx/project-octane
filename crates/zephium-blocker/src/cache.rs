@@ -1760,7 +1760,7 @@ fn unique_bounded<T: Eq + std::hash::Hash>(values: Option<&[T]>, max_count: usiz
         all(not(target_os = "windows"), feature = "webkit")
     )
 ))]
-pub(crate) fn private_test_root() -> tempfile::TempDir {
+pub(crate) fn private_test_root() -> tests::TestRoot {
     tests::private_root()
 }
 
@@ -1780,7 +1780,11 @@ mod tests {
         }
     }
 
-    pub(super) fn private_root() -> tempfile::TempDir {
+    #[cfg(not(windows))]
+    pub(crate) type TestRoot = tempfile::TempDir;
+
+    #[cfg(not(windows))]
+    pub(super) fn private_root() -> TestRoot {
         // macOS exposes `/var` through an OS-managed symlink; cache admission
         // intentionally rejects every symlink in the path chain. Keeping test
         // roots below the checked-out workspace exercises the real invariant.
@@ -1790,32 +1794,55 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        #[cfg(windows)]
-        set_windows_root_security(root.path(), false, false);
         root
     }
 
     #[cfg(windows)]
+    pub(crate) struct TestRoot {
+        _temp: tempfile::TempDir,
+        path: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl TestRoot {
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn private_root() -> TestRoot {
+        windows_root(false, false)
+    }
+
+    #[cfg(windows)]
     #[allow(unsafe_code)]
-    fn set_windows_root_security(path: &Path, administrator_owner: bool, public_writer: bool) {
+    fn windows_root(administrator_owner: bool, public_writer: bool) -> TestRoot {
         use std::os::windows::ffi::OsStrExt;
         use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Security::{
             AddAccessAllowedAceEx, CreateWellKnownSid, GetTokenInformation, InitializeAcl,
-            InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl,
+            InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
             SetSecurityDescriptorOwner, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
-            WinWorldSid, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
-            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-            PSECURITY_DESCRIPTOR, PSID, SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+            WinWorldSid, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE,
+            PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+            SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
         };
-        use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+        use windows::Win32::Storage::FileSystem::{
+            CreateDirectoryW, FILE_ALL_ACCESS, FILE_WRITE_DATA,
+        };
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+        // Set the protected DACL at creation. Rewriting inherited permissions
+        // and ownership afterwards may be denied even for a fresh test directory.
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cache");
+        let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut token = HANDLE::default();
         // SAFETY: all API outputs below use aligned storage of the declared size;
-        // SIDs, ACL and descriptor stay alive until SetFileSecurityW returns.
+        // SIDs, ACL, descriptor and path stay alive until CreateDirectoryW returns.
         unsafe {
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).unwrap();
             let token = OwnedHandle::from_raw_handle(token.0);
@@ -1852,16 +1879,23 @@ mod tests {
                 user_sid,
                 PSID(known[0].as_mut_ptr().cast()),
                 PSID(known[1].as_mut_ptr().cast()),
-            ]
-            .into_iter()
-            .chain(public_writer.then_some(PSID(known[2].as_mut_ptr().cast())))
-            {
+            ] {
                 AddAccessAllowedAceEx(
                     acl_ptr,
                     ACL_REVISION,
                     CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
                     FILE_ALL_ACCESS.0,
                     sid,
+                )
+                .unwrap();
+            }
+            if public_writer {
+                AddAccessAllowedAceEx(
+                    acl_ptr,
+                    ACL_REVISION,
+                    Default::default(),
+                    FILE_WRITE_DATA.0,
+                    PSID(known[2].as_mut_ptr().cast()),
                 )
                 .unwrap();
             }
@@ -1879,16 +1913,15 @@ mod tests {
             )
             .unwrap();
             SetSecurityDescriptorDacl(descriptor, true, Some(acl_ptr), false).unwrap();
-            let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            assert!(SetFileSecurityW(
-                PCWSTR(path.as_ptr()),
-                OWNER_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                descriptor,
-            )
-            .as_bool());
+            SetSecurityDescriptorControl(descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED).unwrap();
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                ..Default::default()
+            };
+            CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&attributes)).unwrap();
         }
+        TestRoot { _temp: temp, path }
     }
 
     #[cfg(windows)]
@@ -1897,7 +1930,8 @@ mod tests {
         let root = private_root();
         let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
         assert!(PersistentArtifactCache::open(&config).is_ok());
-        set_windows_root_security(root.path(), false, true);
+        let public = windows_root(false, true);
+        let config = CompiledArtifactCacheConfig::new(public.path()).unwrap();
         assert!(matches!(
             PersistentArtifactCache::open(&config),
             Err(CacheError::Unsafe)
@@ -1916,7 +1950,6 @@ mod tests {
         };
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-        let root = private_root();
         let mut token = HANDLE::default();
         let mut admin = [0usize; 16];
         let mut world = [0usize; 16];
@@ -1963,10 +1996,11 @@ mod tests {
             elevation.TokenIsElevated != 0
         };
         if elevated {
-            set_windows_root_security(root.path(), true, false);
+            let root = windows_root(true, false);
             let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
             assert!(PersistentArtifactCache::open(&config).is_ok());
-            set_windows_root_security(root.path(), true, true);
+            let public = windows_root(true, true);
+            let config = CompiledArtifactCacheConfig::new(public.path()).unwrap();
             assert!(matches!(
                 PersistentArtifactCache::open(&config),
                 Err(CacheError::Unsafe)
@@ -1995,10 +2029,7 @@ mod tests {
     }
 
     #[cfg(feature = "webkit")]
-    fn load_webkit_bytes(
-        record: &[u8],
-        cache_key: CacheKey,
-    ) -> (tempfile::TempDir, Option<LoadedArtifact>) {
+    fn load_webkit_bytes(record: &[u8], cache_key: CacheKey) -> (TestRoot, Option<LoadedArtifact>) {
         let root = private_root();
         let path = root.path().join(CURRENT_FILE);
         write_new_private_file(&path, record).unwrap();
@@ -2402,7 +2433,7 @@ mod tests {
     }
 
     #[test]
-    fn hardlinks_and_unknown_entries_disable_cache() {
+    fn hardlinks_disable_cache() {
         let root = private_root();
         fs::write(root.path().join(CURRENT_FILE), b"cache").unwrap();
         let alias_root = private_root();
@@ -2422,7 +2453,10 @@ mod tests {
         .unwrap();
         let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
         assert!(PersistentArtifactCache::open(&config).is_err());
+    }
 
+    #[test]
+    fn unknown_entries_disable_cache() {
         let root = private_root();
         fs::write(root.path().join("foreign"), b"x").unwrap();
         let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();

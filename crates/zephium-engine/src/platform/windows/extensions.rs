@@ -38,13 +38,16 @@ fn wait<T>(rx: mpsc::Receiver<windows::core::Result<T>>) -> Result<T> {
 
 fn wait_within<T>(rx: mpsc::Receiver<windows::core::Result<T>>, budget: Duration) -> Result<T> {
     let deadline = Instant::now() + budget;
+    let poll = || match rx.try_recv() {
+        Ok(result) => Some(result.map_err(|e| e.to_string())),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err("Native extension callback was lost.".into()))
+        }
+        Err(mpsc::TryRecvError::Empty) => None,
+    };
     loop {
-        match rx.try_recv() {
-            Ok(result) => return result.map_err(|e| e.to_string()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("Native extension callback was lost.".into());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
+        if let Some(result) = poll() {
+            return result;
         }
         if Instant::now() >= deadline {
             return Err(TIMED_OUT.into());
@@ -52,16 +55,20 @@ fn wait_within<T>(rx: mpsc::Receiver<windows::core::Result<T>>, budget: Duration
         // SAFETY: local message storage and the controller's owning UI thread.
         unsafe {
             let mut message = MSG::default();
-            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            if PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 if message.message == WM_QUIT {
                     PostQuitMessage(message.wParam.0 as i32);
                     return Err("The browser is shutting down.".into());
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
-                if Instant::now() >= deadline {
-                    break;
-                }
+                // Dispatch can deliver the only completion. Poll before waiting
+                // for another message, including under continuous message load.
+                continue;
+            }
+            // PeekMessage can dispatch a sent message even when it returns false.
+            if let Some(result) = poll() {
+                return result;
             }
             // The completion arrives as a message to this thread: sleep until
             // one does instead of checking a thousand times a second.
@@ -211,4 +218,46 @@ pub(crate) fn is_runtime_component(id: &str) -> bool {
         id,
         "dgiklkfkllikcanfonkcabmbdfmgleag" | "mhjfbmdgcfjbbpaeojofohoefgiehjai"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
+    #[test]
+    fn dispatched_completion_does_not_need_a_second_message() {
+        thread_local! {
+            static REPLY: Cell<Option<mpsc::Sender<windows::core::Result<Instant>>>> = const { Cell::new(None) };
+        }
+        unsafe extern "system" fn complete(_: HWND, _: u32, id: usize, _: u32) {
+            // SAFETY: this timer belongs to the calling thread. Stop it before
+            // sending the reply so there is no second message to wake the wait.
+            let _ = unsafe { KillTimer(None, id) };
+            if let Some(tx) = REPLY.take() {
+                let _ = tx.send(Ok(Instant::now()));
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        REPLY.set(Some(tx));
+        // SAFETY: the callback and its thread-local channel live for this test.
+        let timer = unsafe { SetTimer(None, 0, 10, Some(complete)) };
+        assert_ne!(timer, 0);
+        let completed = wait_within(rx, Duration::from_secs(3)).unwrap();
+        assert!(
+            completed.elapsed() < Duration::from_secs(1),
+            "ready reply stalled for {:?}",
+            completed.elapsed()
+        );
+    }
+
+    #[test]
+    fn lost_and_pending_callbacks_still_fail() {
+        let (_pending, rx) = mpsc::channel::<windows::core::Result<()>>();
+        assert_eq!(wait_within(rx, Duration::ZERO).unwrap_err(), TIMED_OUT);
+        let (tx, rx) = mpsc::channel::<windows::core::Result<()>>();
+        drop(tx);
+        assert_eq!(wait(rx).unwrap_err(), "Native extension callback was lost.");
+    }
 }

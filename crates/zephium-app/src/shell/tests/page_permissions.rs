@@ -1153,6 +1153,7 @@ fn changing_the_site_setting_forgets_a_one_time_answer() {
     shell.handle(Command::Operation {
         operation_id: "reset-camera".into(),
         command: Box::new(Command::SetSitePermission {
+            expected_profile: profile,
             origin: PageOrigin::parse_exact("https://media.example").unwrap(),
             kind: zephium_core::permissions::SitePermissionKind::Camera,
             decision: None,

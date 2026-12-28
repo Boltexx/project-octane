@@ -39,7 +39,7 @@ async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(),
     for profile in extensions.profiles() {
         for entry in extensions.registry(profile).extensions {
             if !entry.sideloaded {
-                installed.entry(entry.id).or_insert(entry.version);
+                record_oldest(&mut installed, entry.id, entry.version);
             }
         }
     }
@@ -85,9 +85,21 @@ async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(),
     Ok(())
 }
 
-/// Downloads and verifies one update, then applies it everywhere the
-/// extension is installed, unless it asks for access the user never
-/// granted: then it waits for approval, as in Chrome.
+// The Store check must include the oldest installed version even if a
+// different profile has already accepted the latest update.
+fn record_oldest(
+    installed: &mut std::collections::BTreeMap<String, String>,
+    id: String,
+    version: String,
+) {
+    let current = installed.entry(id).or_insert_with(|| version.clone());
+    if store::compare_versions(&version, current).is_lt() {
+        *current = version;
+    }
+}
+
+/// Download once. Prepare against each profile's own grants, one at a time:
+/// on Windows the selected sites change the package's actual manifest.
 async fn update(
     extensions: &WebExtensions,
     shell: &Handle,
@@ -99,104 +111,113 @@ async fn update(
             return Err("the package doesn't match the published hash".into());
         }
     }
-    let holders: Vec<(ProfileId, Entry)> = extensions
-        .profiles()
-        .into_iter()
-        .filter_map(|profile| {
-            let entry = extensions
-                .registry(profile)
-                .extensions
-                .into_iter()
-                .find(|entry| entry.id == info.id.as_str())?;
-            (!entry.sideloaded).then_some((profile, entry))
-        })
-        .collect();
-    let Some((profile, existing)) = holders.first().cloned() else {
-        return Ok(());
-    };
+    let version = info.version.clone().ok_or("missing Store version")?;
+    let id = info.id.clone();
+    let shell = shell.clone();
     let root = extensions.root.clone();
-    let source = Source::Store(info.id.clone(), bytes);
-    let baseline_holders = holders.clone();
-    let (staged, needs_review) = tauri::async_runtime::spawn_blocking(move || {
-        let staged = stage(&root, source, profile, &[existing])?;
-        // Legacy baseline recovery reads and verifies the original package;
-        // keep that filesystem and signature work off the async executor too.
-        let needs_review = baseline_holders
-            .iter()
-            .any(|(profile, old)| requires_review(&root, *profile, old, &staged.pending.entry));
-        Ok::<_, String>((staged, needs_review))
-    })
-    .await
-    .map_err(|_| "staging failed")??;
-    let pending = staged.pending;
-    let fresh = &pending.entry;
-    if needs_review {
-        let mut changed = Vec::new();
-        discard(&pending);
-        let _publication = super::PUBLICATION
-            .lock()
-            .map_err(|_| "update publication failed")?;
-        for (profile, old) in &holders {
-            let mut registry = extensions.registry(*profile);
-            if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-                entry.id == fresh.id
-                    && entry.install == old.install
-                    && entry.source == old.source
-                    && !entry.sideloaded
-            }) {
-                entry.held_update = Some(fresh.version.clone());
-                changed.push((*profile, registry));
+    tauri::async_runtime::spawn_blocking(move || {
+        let local = WebExtensions {
+            root,
+            state: Default::default(),
+        };
+        let mut failure = None;
+        for profile in local.profiles() {
+            match update_profile(&local, profile, &id, &version, &bytes) {
+                Ok(Some(mut updated)) => local.apply(&shell, profile, &mut updated),
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
             }
         }
-        save_holders(extensions, changed)?;
-        return Ok(());
-    }
-
-    let publication = super::PUBLICATION
-        .lock()
-        .map_err(|_| "update publication failed")?;
-    let packages = extensions.packages(&fresh.id);
-    publish(&packages, &pending)?;
-    let mut changed = Vec::new();
-    for (profile, old) in &holders {
-        let mut registry = extensions.registry(*profile);
-        if let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-            entry.id == fresh.id
-                && entry.install == old.install
-                && entry.source == old.source
-                && !entry.sideloaded
-        }) {
-            *entry = Entry {
-                install: entry.install.clone(),
-                enabled: entry.enabled,
-                access: entry.access.clone(),
-                pinned: entry.pinned,
-                native_messaging_granted: fresh.publisher_verified
-                    && entry.native_messaging_granted,
-                ..fresh.clone()
-            };
-            changed.push((*profile, registry));
-        }
-    }
-    let changed = save_holders(extensions, changed)?;
-    drop(publication);
-    for (profile, mut registry) in changed {
-        extensions.apply(shell, profile, &mut registry);
-    }
-    Ok(())
+        failure.map_or(Ok(()), Err)
+    })
+    .await
+    .map_err(|_| "staging failed")?
 }
 
-fn save_holders(
+fn update_profile(
     extensions: &WebExtensions,
-    holders: Vec<(ProfileId, crate::webext::Registry)>,
-) -> Result<Vec<(ProfileId, crate::webext::Registry)>, String> {
-    let mut saved = Vec::new();
-    for (profile, registry) in holders {
-        if extensions.save_holder(profile, &registry)? {
-            saved.push((profile, registry));
-        }
+    profile: ProfileId,
+    id: &ExtensionId,
+    version: &str,
+    bytes: &[u8],
+) -> Result<Option<crate::webext::Registry>, String> {
+    let Some(old) = extensions
+        .registry(profile)
+        .extensions
+        .into_iter()
+        .find(|entry| {
+            entry.id == id.as_str()
+                && !entry.sideloaded
+                && store::compare_versions(version, &entry.version).is_gt()
+        })
+    else {
+        return Ok(None);
+    };
+    let pending = stage(
+        &extensions.root,
+        Source::Store(id.clone(), bytes.to_vec()),
+        profile,
+        std::slice::from_ref(&old),
+    )?
+    .pending;
+    let result = publish_update(extensions, &old, &pending, version);
+    // publish moves the prepared tree. Held, stale or failed updates must
+    // also release the staged tree, including on an early return.
+    discard(&pending);
+    result
+}
+
+fn publish_update(
+    extensions: &WebExtensions,
+    old: &Entry,
+    pending: &crate::webext::Pending,
+    version: &str,
+) -> Result<Option<crate::webext::Registry>, String> {
+    let fresh = &pending.entry;
+    let profile = pending.profile;
+    if fresh.version != version || !store::compare_versions(&fresh.version, &old.version).is_gt() {
+        return Err("the signed package does not match the newer Store version".into());
     }
-    Ok(saved)
+    let needs_review = requires_review(&extensions.root, profile, old, fresh);
+    let _publication = super::PUBLICATION
+        .lock()
+        .map_err(|_| "update publication failed")?;
+    let mut registry = extensions.registry(profile);
+    // Staging is intentionally unlocked. A new review, a site restriction,
+    // a change of optional permissions or a removal wins any race.
+    let Some(entry) = registry.extensions.iter_mut().find(|entry| {
+        entry.id == fresh.id
+            && entry.install == old.install
+            && entry.source == old.source
+            && entry.version == old.version
+            && !entry.sideloaded
+            && entry.access == fresh.access
+            && entry.access == old.access
+            && entry.hosts == old.hosts
+            && entry.reviewed_permissions == old.reviewed_permissions
+            && entry.permissions == old.permissions
+            && entry.publisher_verified == old.publisher_verified
+    }) else {
+        return Ok(None);
+    };
+    if needs_review {
+        if entry.held_update.as_deref() != Some(version) {
+            entry.held_update = Some(fresh.version.clone());
+            extensions.save_holder(profile, &registry)?;
+        }
+        return Ok(None);
+    }
+    publish(&extensions.packages(&fresh.id), pending)?;
+    *entry = Entry {
+        install: entry.install.clone(),
+        enabled: entry.enabled,
+        pinned: entry.pinned,
+        native_messaging_granted: fresh.publisher_verified && entry.native_messaging_granted,
+        ..fresh.clone()
+    };
+    Ok(extensions
+        .save_holder(profile, &registry)?
+        .then_some(registry))
 }
 
 fn requires_review(root: &Path, profile: ProfileId, old: &Entry, fresh: &Entry) -> bool {
@@ -292,6 +313,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oldest_holder_sets_the_check_version_in_either_order() {
+        for versions in [["1.10", "1.9"], ["1.9", "1.10"]] {
+            let mut installed = Default::default();
+            for version in versions {
+                record_oldest(&mut installed, "shared".into(), version.into());
+            }
+            assert_eq!(installed["shared"], "1.9");
+        }
+    }
+
+    #[test]
+    fn store_update_is_prepared_and_reviewed_per_profile() {
+        use crate::webext::{Access, Registry};
+        let root = tempfile::tempdir().unwrap();
+        let extensions = WebExtensions {
+            root: root.path().to_owned(),
+            state: Default::default(),
+        };
+        let bytes = include_bytes!("../../../tests/fixtures/webext-native.crx");
+        let id = crx::verify(bytes, None).unwrap().id;
+        let profile = ProfileId::generate();
+        let pending = stage(
+            root.path(),
+            Source::Store(id.clone(), bytes.to_vec()),
+            profile,
+            &[],
+        )
+        .unwrap()
+        .pending;
+        let mut old = pending.entry.clone();
+        discard(&pending);
+        let version = old.version.clone();
+        old.version = "0".into();
+        old.source = "old".into();
+        old.enabled = false;
+        old.pinned = true;
+        let restricted = ProfileId::generate();
+        let review = ProfileId::generate();
+        let newer = ProfileId::generate();
+        for owner in [profile, restricted, review, newer] {
+            let mut entry = old.clone();
+            if owner == restricted {
+                entry.access = Access::Sites {
+                    sites: vec!["example.org".into()],
+                };
+            } else if owner == review {
+                entry.reviewed_permissions = vec!["activeTab".into()];
+            } else if owner == newer {
+                entry.version = "65535.1".into();
+            }
+            extensions
+                .save(
+                    owner,
+                    &Registry {
+                        extensions: vec![entry],
+                    },
+                )
+                .unwrap();
+        }
+        assert!(update_profile(&extensions, profile, &id, "22.3", bytes).is_err());
+        assert_eq!(extensions.registry(profile).extensions[0].version, "0");
+        let apply = |owner| update_profile(&extensions, owner, &id, &version, bytes).unwrap();
+        assert!(apply(review).is_none());
+        let held = &extensions.registry(review).extensions[0];
+        assert_eq!(held.held_update.as_ref(), Some(&version));
+        assert_eq!(held.version, "0");
+        assert!(apply(newer).is_none());
+        assert_eq!(extensions.registry(newer).extensions[0].version, "65535.1");
+        let all = &apply(profile).unwrap().extensions[0];
+        let limited = &apply(restricted).unwrap().extensions[0];
+        assert_eq!(all.access, Access::All);
+        assert!(!limited.enabled && limited.pinned);
+        assert_eq!(
+            limited.access,
+            Access::Sites {
+                sites: vec!["example.org".into()]
+            }
+        );
+        assert_eq!(
+            limited.compat,
+            super::super::compat_revision(&limited.access)
+        );
+        #[cfg(target_os = "windows")]
+        assert_ne!(all.package, limited.package);
+        assert!(apply(restricted).is_none());
+        assert!(apply(profile).is_none());
+    }
+
+    #[test]
     fn deleted_update_holder_does_not_abort_other_profiles() {
         let root = tempfile::tempdir().unwrap();
         let extensions = WebExtensions {
@@ -318,13 +428,8 @@ mod tests {
         registry.extensions[0].held_update = Some("3.0".into());
         // Both registries were read for this update; deletion overtakes publication.
         std::fs::remove_file(extensions.registry_path(deleted)).unwrap();
-        let updated = save_holders(
-            &extensions,
-            vec![(deleted, registry.clone()), (survivor, registry)],
-        )
-        .unwrap();
-        assert_eq!(updated.len(), 1);
-        assert_eq!(updated[0].0, survivor);
+        assert!(!extensions.save_holder(deleted, &registry).unwrap());
+        assert!(extensions.save_holder(survivor, &registry).unwrap());
         let surviving = extensions.registry(survivor);
         assert_eq!(surviving.extensions[0].version, "2.0");
         assert_eq!(surviving.extensions[0].held_update.as_deref(), Some("3.0"));

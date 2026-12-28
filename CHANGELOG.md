@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0 - Site protection and profile permissions
+
+- Open the toolbar shield to check protection, pause or resume it for this site, hide a page element or undo a hide. The controls share the existing bookmarks row.
+- Check the installed filter source, update status, rule count and blocked requests in Settings > Privacy. Regular profile totals stay out of private windows.
+- Filter EventSource with XHR rules and protect the current document during redirects. Limit a one-time warning exception to the page and same-origin frames.
+- Apply active desktop YouTube rules to player metadata read as text by fetch and XHR, including nested watch responses. Results can vary with changes in ad delivery.
+- Reset individual site permissions and reject edits after a profile switch. Check extension versions and extra permissions independently in every profile, and prepare each package with that profile's site access.
+- Process WebView2 extension replies as soon as they arrive so that restoring several extensions does not stall while waiting for unrelated Windows messages.
+- Restrict Windows update redirects and use the Windows system directory to locate the installer.
+
 ## 1.6.0 - Windows integration and signed releases
 
 - Offer Octane in Windows Default apps for HTTP, HTTPS, HTML and PDF. Windows keeps the final choice with the user.

@@ -9,6 +9,8 @@ default = []
 official-https = ["dep:rustix", "dep:tokio", "dep:windows", "dep:zephium-update-transport"]
 tuf = [
     "dep:async-trait",
+    "dep:aws-lc-rs",
+    "dep:jiff",
     "dep:rustix",
     "dep:tokio",
     "dep:tough",
@@ -19,6 +21,10 @@ tuf = [
 
 [dependencies]
 async-trait = { version = "=0.1.89", optional = true }
+# Only TUF fixtures need these direct dependencies. Keep the official
+# HTTPS suite independent of the TUF client's signing and timezone features.
+aws-lc-rs = { version = "=1.18.1", optional = true }
+jiff = { version = "0.2", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -28,8 +34,6 @@ url.workspace = true
 zephium-update-transport = { workspace = true, optional = true }
 
 [dev-dependencies]
-aws-lc-rs = "=1.18.1"
-jiff = "0.2"
 tempfile.workspace = true
 zephium-core.workspace = true
 

@@ -11,6 +11,8 @@
     PuzzleIcon,
     Refresh01Icon,
     Shield01Icon,
+    ShieldBanIcon,
+    Alert02Icon,
     UserCircleIcon,
   } from "@hugeicons/core-free-icons";
   import { AddressField } from "$features/address";
@@ -20,8 +22,9 @@
   import { TabStrip } from "$features/tabs";
   import { StoreInstallRail } from "$features/webext";
   import { webext } from "$domain/webext";
-  import { blocker } from "$domain/blocker";
-  import { toggleSiteProtection } from "$features/blocker";
+  import { blocker, hiding, shieldPresentation } from "$domain/blocker";
+  import { pageSite } from "$domain/site-data";
+  import { HidingBar, loadProtectionBar } from "$features/blocker";
   import { surface } from "$domain/surface";
   import { tabs } from "$domain/tabs";
   import { commands } from "$shared/ipc/bindings";
@@ -47,7 +50,7 @@
   let profile = $derived(tabs.profile());
   let privateProfile = $derived(profile?.kind === "incognito");
   let protection = $derived(blocker.status());
-  let site = $derived(protection.site);
+  let shield = $derived(shieldPresentation(protection));
   let internalPage = $derived(surface.currentPage() !== null);
   let isPage = $derived(
     !internalPage &&
@@ -56,6 +59,50 @@
       active?.url !== undefined,
   );
   let lights = $derived(IS_MAC && !fullscreen());
+
+  // The tabs and blocker projections arrive independently. Never show or act
+  // on a previous site's controls while the next page is catching up.
+  let host = $derived(isPage ? pageSite(active?.url)?.host.replace(/\.+$/u, "") : null);
+  let site = $derived.by(() => {
+    const view = protection.site;
+    return view &&
+      host &&
+      view.context.site === host &&
+      view.context.tab === active?.id &&
+      view.context.profile === profile?.id &&
+      view.private_session === privateProfile
+      ? view
+      : null;
+  });
+  let locationKey = $derived(
+    site && !splitting ? JSON.stringify([profile?.id, active?.id, active?.url]) : null,
+  );
+  let openedFor = $state<string | null>(null);
+  let open = $derived(locationKey !== null && openedFor === locationKey);
+  let trigger: HTMLElement | null = null;
+  let stateLabel = $derived(
+    !site
+      ? "No site selected"
+      : site.paused && protection.protection === "active"
+        ? "Paused on this site"
+        : shield.label,
+  );
+  $effect(() => {
+    if (openedFor !== locationKey) openedFor = null;
+    if (splitting || internalPage) hiding.finish();
+  });
+
+  function showProtection(event: MouseEvent) {
+    if (hiding.isActive()) return hiding.finish();
+    trigger = event.currentTarget as HTMLElement;
+    openedFor = open ? null : locationKey;
+    if (openedFor) void blocker.refresh();
+  }
+
+  function closeProtection() {
+    openedFor = null;
+    trigger?.focus({ preventScroll: true });
+  }
 
   function openHistory(forward: boolean, anchor: DOMRect) {
     if (internalPage) return;
@@ -142,13 +189,17 @@
     </div>
 
     <IconButton
-      icon={Shield01Icon}
-      label={m.site_info_blocking()}
+      icon={shield.tone === "warning"
+        ? Alert02Icon
+        : site?.paused || shield.blocked
+          ? ShieldBanIcon
+          : Shield01Icon}
+      label={hiding.isActive() ? "Stop hiding elements" : `Ad & tracker protection · ${stateLabel}`}
       shape="circle"
       buttonSize={30}
-      active={protection.applied_enabled === true && site?.paused === false}
-      disabled={!isPage || !site?.ready || site.busy || protection.applied_enabled !== true}
-      onclick={() => void toggleSiteProtection()}
+      active={open || hiding.isActive()}
+      disabled={!locationKey || !shield.visible}
+      onclick={showProtection}
     />
 
     {#if !privateProfile && webext.isAvailable()}
@@ -215,7 +266,8 @@
   </div>
 
   <div class="chrome-footer">
-    {@render footer()}
+    {#if !open && !hiding.isActive()}{@render footer()}{/if}
+    <HidingBar compact />
     {#if splitting}
       <div class="split-prompt">
         <span role="status">{m.choose_split()}</span>
@@ -227,7 +279,19 @@
           onclick={oncancelSplit}
         />
       </div>
-    {:else if !privateProfile}
+    {:else if open && site && !hiding.isActive()}
+      {#await loadProtectionBar() then { default: ProtectionBar }}
+        <ProtectionBar
+          {site}
+          {stateLabel}
+          loading={active?.loading === true}
+          onclose={closeProtection}
+        />
+      {:catch}
+        <span role="alert">{m.site_info_blocking_failed()}</span>
+        <IconButton icon={Cancel01Icon} label={m.action_cancel()} onclick={closeProtection} />
+      {/await}
+    {:else if !privateProfile && !hiding.isActive()}
       <BookmarksBar profile={profile?.id ?? null} onmanage={() => void surface.open("bookmarks")} />
     {/if}
     {#if !IS_MAC && !IS_WINDOWS}<WindowControls />{/if}

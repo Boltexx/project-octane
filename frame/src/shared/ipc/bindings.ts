@@ -409,7 +409,7 @@ export const commands = {
 	 *  Changes one saved decision of the focused profile; no decision forgets it,
 	 *  so the site is asked again.
 	 */
-	sitePermissionSet: (origin: string, kind: SitePermissionKindView, decision: "allow" | "block" | null) => __TAURI_INVOKE<OperationAdmission>("site_permission_set", { origin, kind, decision }),
+	sitePermissionSet: (expectedProfile: string, origin: string, kind: SitePermissionKindView, decision: "allow" | "block" | null) => __TAURI_INVOKE<OperationAdmission>("site_permission_set", { expectedProfile, origin, kind, decision }),
 	blockerStatus: () => typedError<BlockerStatusView, null>(__TAURI_INVOKE("blocker_status")),
 	browserResources: (profile: string) => __TAURI_INVOKE<{
 	profile: string,
@@ -3137,6 +3137,8 @@ export type SitePermissionView = {
 
 /**  The focused profile's saved site decisions. */
 export type SitePermissionsView = {
+	/**  The owner of these decisions. Edits must still match the focused profile. */
+	profile: string,
 	/**  A private profile saves nothing; its list is always empty. */
 	private: boolean,
 	/**  False when some decisions could not be read right now. */

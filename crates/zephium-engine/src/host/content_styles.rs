@@ -34,7 +34,8 @@ pub(super) struct NavigationGuard {
     /// The lists' own `$document` rules, where the engine does not apply
     /// them itself (WebView2; WebKit's content rules do).
     pub(super) lists: Option<Policy>,
-    /// Hosts the person opened anyway, until the app quits.
+    /// Hosts the person opened anyway, for top-level pages and their
+    /// same-origin frames only, until the app quits.
     pub(super) allowed: std::collections::HashSet<String>,
 }
 
@@ -87,12 +88,26 @@ impl ViewSiteScope {
     /// each request's own frame.
     pub(super) fn committed(&self, url: &str) {
         #[cfg(target_os = "windows")]
-        self.top_document.committed(url);
+        {
+            self.top_document.committed(url);
+            self.refresh();
+        }
         #[cfg(not(target_os = "windows"))]
         let _ = url;
     }
     pub(super) fn refresh(&self) {
         let paused = self.paused_at(&self.target.borrow());
+        // A provisional navigation can redirect, turn into a download or
+        // fail, leaving the current document running. Resume immediately on
+        // the way to a protected page, but don't lend a destination's pause
+        // to an unpaused page still able to issue requests. The first page
+        // of a new view has no previous document to guard.
+        #[cfg(target_os = "windows")]
+        let paused = paused
+            && self
+                .top_document
+                .current()
+                .is_none_or(|page| self.paused_at(&page));
         self.pause.set(paused);
     }
     fn explicitly_paused_at(&self, url: &str) -> bool {
@@ -114,19 +129,36 @@ impl ViewSiteScope {
         }
     }
     /// Why the lists refuse a page, or a frame of the view's page, before it
-    /// loads. A site with protection paused is not judged, nor a host the
-    /// person opened anyway.
+    /// loads. Paused sites keep their explicit exemption. A host the person
+    /// opened anyway does not receive a cross-origin frame exemption.
     pub(super) fn blocks_navigation(
         &self,
         url: &str,
         frame: bool,
     ) -> Option<NavigationBlockReason> {
+        let page = frame.then(|| {
+            self.top_document
+                .current()
+                .unwrap_or_else(|| Rc::from(self.target.borrow().as_str()))
+        });
+        let (source, kind) = if let Some(page) = page.as_deref() {
+            (page, NetworkResourceType::Subdocument)
+        } else {
+            (url, NetworkResourceType::Document)
+        };
         let (badware, lists) = {
             let guard = self.navigation.borrow();
-            if url::Url::parse(url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
-                .is_some_and(|host| guard.allowed.contains(&host))
+            // Opening a blocked site deliberately does not exempt an embed
+            // of that host on an unrelated page in the same profile.
+            if !guard.allowed.is_empty()
+                && url::Url::parse(url).is_ok_and(|destination| {
+                    destination
+                        .host_str()
+                        .is_some_and(|host| guard.allowed.contains(host))
+                        && (!frame
+                            || url::Url::parse(source)
+                                .is_ok_and(|page| page.origin() == destination.origin()))
+                })
             {
                 return None;
             }
@@ -135,12 +167,6 @@ impl ViewSiteScope {
         if badware.is_none() && lists.is_none() {
             return None;
         }
-        let page = self.target.borrow().clone();
-        let (source, kind) = if frame {
-            (page.as_str(), NetworkResourceType::Subdocument)
-        } else {
-            (url, NetworkResourceType::Document)
-        };
         // Unlike page styles, unknown site preferences pause nothing here: a
         // scam page is refused even before the person's choices have loaded.
         if self.explicitly_paused_at(source) {
@@ -896,6 +922,80 @@ mod tests {
         assert_eq!(
             scope.blocks_navigation("https://scam.example/", false),
             None
+        );
+    }
+
+    #[test]
+    fn continuing_to_a_blocked_page_does_not_exempt_embeds_on_other_sites() {
+        let navigation: NavigationSlot = Rc::default();
+        navigation.borrow_mut().badware = Some(Arc::new(Refuses(Mutex::default())));
+        let scope = ViewSiteScope::new(Rc::default(), navigation, "https://news.example/");
+        let target = "https://scam.example/ad";
+        scope.allow_navigation("https://SCAM.example/");
+        assert_eq!(scope.blocks_navigation(target, false), None);
+        for source in [
+            "https://news.example/",
+            "http://scam.example/",
+            "https://scam.example:8443/",
+        ] {
+            scope.navigating(source);
+            scope.committed(source);
+            assert_eq!(
+                scope.blocks_navigation(target, true),
+                Some(NavigationBlockReason::Badware)
+            );
+        }
+        scope.navigating("https://scam.example/");
+        scope.committed("https://scam.example/");
+        assert_eq!(scope.blocks_navigation(target, true), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_provisional_paused_site_cannot_disable_the_current_pages_filters() {
+        let paused = "https://paused.example/";
+        let news = "https://news.example/";
+        let frame = "https://scam.example/ad";
+        let preferences: SitePreferencesSlot = Rc::new(RefCell::new(
+            zephium_core::blocker::PreparedBlockerSites::new(
+                1,
+                [(BlockerSite::from_url(paused).unwrap(), true, Arc::from(""))],
+            ),
+        ));
+        let navigation: NavigationSlot = Rc::default();
+        let policy = Arc::new(Refuses(Mutex::default()));
+        navigation.borrow_mut().lists = Some(policy.clone());
+        let scope = ViewSiteScope::new(preferences, navigation, paused);
+        assert!(scope.pause.paused(), "honor first navigation pause");
+        scope.navigating(news);
+        assert!(
+            !scope.pause.paused(),
+            "resume before the first protected commit"
+        );
+        scope.committed(news);
+        scope.navigating(paused);
+        scope.refresh();
+        assert!(!scope.pause.paused(), "old page is still running");
+        assert_eq!(
+            scope.blocks_navigation(frame, true),
+            Some(NavigationBlockReason::FilterLists)
+        );
+        assert_eq!(policy.0.lock().unwrap()[0].1.as_deref(), Some(news));
+        scope.navigating("https://redirect.example/");
+        assert!(!scope.pause.paused());
+        scope.navigating(paused);
+        scope.committed(paused);
+        assert!(scope.pause.paused());
+        assert_eq!(scope.blocks_navigation(frame, true), None);
+        scope.navigating(news);
+        assert!(
+            !scope.pause.paused(),
+            "resume on redirect to a protected page"
+        );
+        scope.navigating(paused);
+        assert!(
+            scope.pause.paused(),
+            "failed navigation restored the paused site"
         );
     }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tabs } from "$domain/tabs";
   import * as m from "$shared/i18n/messages";
   import type {
     SitePermissionDecisionView,
@@ -47,6 +47,9 @@
     { value: "block", label: m.permission_block() },
   ]);
 
+  const withAsk = $derived([{ value: "ask", label: m.permission_ask() }, ...options]);
+  const owner = $derived(tabs.profile()?.id);
+  const privateWindow = $derived(tabs.profile()?.kind === "incognito");
   let view = $state.raw<SitePermissionsView | null>(null);
   let loaded = $state(false);
   let busy = $state(false);
@@ -57,7 +60,7 @@
   // through puts the control back to what is.
   let choosing = $state.raw<Partial<Record<SitePermissionKindView, PermissionChoice>>>({});
   let section = $state<HTMLElement>();
-  let latest = 0;
+  let generation = 0;
 
   let inUse = $derived(kindsInUse(capture));
   let shown = $derived(
@@ -73,53 +76,68 @@
   let partial = $derived(view !== null && !view.complete);
   let present = $derived(shown.length > 0 || unreadable || partial || failed);
 
-  async function load() {
-    const mine = ++latest;
+  async function load(mine: number) {
     const next = await sitePermissions.list(origin);
-    if (mine !== latest) return;
-    view = next;
+    if (mine !== generation) return;
+    view = next?.profile === owner && !next?.private ? next : null;
     loaded = true;
     decided = Object.fromEntries(
-      (next?.entries ?? [])
+      (view?.entries ?? [])
         .filter((entry) => entry.origin === origin)
         .map((entry) => [entry.kind, entry.decision]),
     );
   }
 
   $effect(() => {
-    void origin;
-    if (!open) return;
-    untrack(() => {
-      touched = new Set();
-      failed = false;
-      void load();
-    });
+    view = null;
+    loaded = false;
+    busy = false;
+    failed = false;
+    touched = new Set();
+    decided = {};
+    choosing = {};
+    if (!open || !owner || privateWindow) return;
+    void load(++generation);
+    return () => {
+      // Discard pending reads and end any multi-step reset on close or navigation.
+      generation++;
+    };
   });
 
   async function change(kind: SitePermissionKindView, choice: PermissionChoice) {
-    if (busy || choice === choiceOf(kind, decided[kind])) return;
+    if (busy || !view || choice === choiceOf(kind, decided[kind])) return;
+    const mine = generation;
     busy = true;
     failed = false;
     touched = new Set([...touched, kind]);
     choosing = { ...choosing, [kind]: choice };
-    failed = !(await sitePermissions.set(origin, kind, decisionOf(kind, choice)));
-    await load();
+    const applied = await sitePermissions.set(view.profile, origin, kind, decisionOf(kind, choice));
+    if (mine !== generation) return;
+    failed = !applied;
+    await load(mine);
+    if (mine !== generation) return;
     choosing = {};
     busy = false;
   }
 
   async function reset() {
-    if (busy) return;
+    if (busy || !view) return;
+    const mine = generation;
+    const profile = view.profile;
+    const site = origin;
     busy = true;
     failed = false;
     // The button that was pressed goes with the rows; the keyboard stays in
     // the panel around them.
     const panel = section?.closest<HTMLElement>("[data-tray-body]");
     for (const kind of Object.keys(decided) as SitePermissionKindView[]) {
-      if (!(await sitePermissions.set(origin, kind, null))) failed = true;
+      const applied = await sitePermissions.set(profile, site, kind, null);
+      if (mine !== generation) return;
+      if (!applied) failed = true;
     }
     touched = new Set();
-    await load();
+    await load(mine);
+    if (mine !== generation) return;
     busy = false;
     panel?.focus({ preventScroll: true });
   }
@@ -160,7 +178,8 @@
               <SegmentedControl
                 label={labels[kind]()}
                 size="compact"
-                {options}
+                options={kind === "popups" ? options : withAsk}
+                disabled={busy}
                 value={choosing[kind] ?? choiceOf(kind, decided[kind])}
                 onchange={(value) => void change(kind, value as PermissionChoice)}
               />
@@ -237,9 +256,9 @@
     margin-inline-start: auto;
   }
 
-  /* Allow and Block, a little closer, so most names keep their line. */
+  /* Keep room for Ask alongside Allow and Block in a narrow panel. */
   .control :global(.segment) {
-    padding-inline: 6px;
+    padding-inline: 3px;
     font-size: var(--text-label);
   }
 
