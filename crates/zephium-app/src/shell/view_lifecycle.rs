@@ -1,6 +1,8 @@
 //! Bounded native-view residency, discard, crash, and process recovery.
 
 use super::*;
+use crate::{ManagedTabAction, TabLifecycleRow};
+use std::collections::{HashMap, HashSet};
 use zephium_core::ports::engine::MemoryPressure;
 
 // The few most recently used hidden pages stay warm for instant switching;
@@ -48,9 +50,11 @@ pub(super) enum PendingDiscardProbe {
         probe: DiscardProbeId,
         committed_url: String,
         deadline: std::time::Instant,
+        requested: Option<ProfileId>,
     },
     Closing {
         probe: DiscardProbeId,
+        requested: Option<ProfileId>,
         recreate: bool,
         deferred_navigation: Option<String>,
         reload_on_refusal: bool,
@@ -75,6 +79,10 @@ pub(super) struct ResidencyState {
     last_shown: std::collections::HashSet<ItemId>,
     pub(super) dormant_min: std::time::Duration,
     pub(super) dormant_sent: Vec<ItemId>,
+    manual_sleep: HashSet<ItemId>,
+    // Not all document changes or hang notifications cause a sidebar update.
+    // Track those separately on the same actor-local projection sequence.
+    revisions: HashMap<ItemId, u64>,
     pub(super) discard_idle_min: std::time::Duration,
     pub(super) discard_probe_timeout: std::time::Duration,
     pub(super) discard_protected_retry: std::time::Duration,
@@ -108,6 +116,8 @@ impl Default for ResidencyState {
             last_shown: std::collections::HashSet::new(),
             dormant_min: DORMANT_GRACE,
             dormant_sent: Vec::new(),
+            manual_sleep: HashSet::new(),
+            revisions: HashMap::new(),
             discard_idle_min: DISCARD_IDLE_GRACE,
             discard_probe_timeout: DISCARD_PROBE_TIMEOUT,
             discard_protected_retry: DISCARD_PROTECTED_RETRY,
@@ -142,7 +152,12 @@ impl ResidencyState {
             return;
         }
         match key {
-            "performance.sleep" => self.sleeping = value == "true",
+            "performance.sleep" => {
+                self.sleeping = value == "true";
+                if !self.sleeping {
+                    self.manual_sleep.clear();
+                }
+            }
             "performance.after" => {
                 let minutes = value.parse::<u64>().unwrap_or(30);
                 self.discard_idle_min = std::time::Duration::from_secs(minutes * 60);
@@ -208,11 +223,112 @@ pub(super) struct CrashState {
     pub(super) presentations: std::collections::HashSet<ItemId>,
     /// When the person chose to wait for a page that stopped responding.
     pub(super) unresponsive_waits: std::collections::HashMap<ItemId, std::time::Instant>,
+    pub(super) unresponsive: HashSet<ItemId>,
 }
 
 impl Shell {
+    pub(super) fn revise_managed_tab(&mut self, id: ItemId) {
+        let revision = u64::try_from(self.next_projection_revision()).unwrap_or(u64::MAX);
+        self.residency.revisions.insert(id, revision);
+    }
+
+    pub(super) fn managed_tab_navigating(&mut self, id: ItemId) {
+        self.crash.unresponsive.remove(&id);
+        self.crash.unresponsive_waits.remove(&id);
+        self.residency.manual_sleep.remove(&id);
+        self.revise_managed_tab(id);
+    }
+
+    fn managed_scope(&self, profile: ProfileId, id: ItemId) -> bool {
+        self.windows
+            .focused()
+            .is_some_and(|window| window.profile == profile)
+            && self
+                .profiles
+                .get(profile)
+                .is_some_and(|profile| profile.kind != ProfileKind::Incognito)
+            && self.item_in_focused_scope(id)
+            && self.work_pane.as_ref().is_none_or(|pane| pane.tab != id)
+    }
+
+    // A settings page may cover the selection. It is still the user's active
+    // tab (or split), even while the manager or the OS hides the window.
+    fn managed_tab_active(&self, id: ItemId) -> bool {
+        self.windows.focused().is_some_and(|window| {
+            window.active.is_some_and(|active| {
+                active == id
+                    || window
+                        .splits
+                        .as_ref()
+                        .is_some_and(|tree| tree.contains(active) && tree.contains(id))
+            })
+        })
+    }
+
+    fn lifecycle_row(
+        &self,
+        profile: ProfileId,
+        id: ItemId,
+        tab: &TabState,
+        active: bool,
+    ) -> TabLifecycleRow {
+        let loaded = tab.has_view();
+        let sleeping = loaded && self.residency.dormant_sent.binary_search(&id).is_ok();
+        let unresponsive = loaded && self.crash.unresponsive.contains(&id);
+        let protected = loaded
+            && (active
+                || self.prevents_tab_action(id, unresponsive)
+                || self.residency.discard_protected_until.contains_key(&id)
+                || self.residency.declined_while_idle.contains(&id));
+        let projection = self
+            .presentation
+            .last_tab_projection_revision
+            .try_borrow()
+            .ok()
+            .and_then(|versions| {
+                versions
+                    .get(&id)
+                    .map(|v| u64::from_str_radix(v, 16).unwrap_or(u64::MAX))
+            })
+            .unwrap_or_default();
+        let revision = projection.max(
+            self.residency
+                .revisions
+                .get(&id)
+                .copied()
+                .unwrap_or_default(),
+        );
+        let eligible = loaded
+            && !protected
+            && revision != 0
+            && revision != u64::MAX
+            && !self.residency.discard_probes.contains_key(&id)
+            && self.managed_scope(profile, id);
+        TabLifecycleRow {
+            id,
+            revision,
+            title: zephium_core::item::sanitize_page_title(&tab.title),
+            state: if !loaded {
+                "unloaded"
+            } else if sleeping {
+                "sleeping"
+            } else {
+                "resident"
+            },
+            active,
+            protected,
+            unresponsive,
+            can_sleep: eligible && !unresponsive && !sleeping,
+            can_unload: eligible
+                && !unresponsive
+                && self.residency.discard_probes.len() < MAX_CONCURRENT_DISCARD_PROBES,
+            can_close: eligible && unresponsive,
+        }
+    }
+
     pub(super) fn tab_lifecycle(&self) -> Option<crate::TabLifecycle> {
         let profile = self.windows.focused()?.profile;
+        let private = self.profiles.get(profile)?.kind == ProfileKind::Incognito;
         if self.profile_deletion_quarantines(profile) {
             return None;
         }
@@ -223,6 +339,7 @@ impl Shell {
             sleeping: 0,
             unloaded: 0,
             protected: 0,
+            tabs: Vec::new(),
         };
         for space in self.spaces.of(profile) {
             for id in self.keyboard_tabs(space) {
@@ -232,25 +349,60 @@ impl Shell {
                 if tab.content != zephium_core::item::TabContent::Web || tab.url.is_none() {
                     continue;
                 }
+                let active = protected.contains(&id) || self.managed_tab_active(id);
                 if !tab.has_view() {
                     counts.unloaded += 1;
-                    continue;
-                }
-                if self.residency.dormant_sent.binary_search(&id).is_ok() {
+                } else if self.residency.dormant_sent.binary_search(&id).is_ok() {
                     counts.sleeping += 1;
                 } else {
                     counts.resident += 1;
                 }
-                if protected.contains(&id)
-                    || self.prevents_discard(id)
-                    || self.residency.discard_protected_until.contains_key(&id)
-                    || self.residency.declined_while_idle.contains(&id)
-                {
-                    counts.protected += 1;
+                if private {
+                    counts.protected += u32::from(tab.has_view());
+                } else {
+                    let row = self.lifecycle_row(profile, id, tab, active);
+                    counts.protected += u32::from(row.protected);
+                    counts.tabs.push(row);
                 }
             }
         }
         Some(counts)
+    }
+
+    pub(super) fn manage_tab(
+        &mut self,
+        profile: ProfileId,
+        id: ItemId,
+        revision: u64,
+        action: ManagedTabAction,
+    ) -> bool {
+        if !self.managed_scope(profile, id) {
+            return false;
+        }
+        let Some(tab) = self.items.tab(id) else {
+            return false;
+        };
+        let active = self.discard_protected_leaves().contains(&id) || self.managed_tab_active(id);
+        let row = self.lifecycle_row(profile, id, tab, active);
+        if row.revision != revision {
+            return false;
+        }
+        match action {
+            ManagedTabAction::Sleep if row.can_sleep => {
+                self.residency.manual_sleep.insert(id);
+                self.revise_managed_tab(id);
+                self.maintain_views();
+                self.residency.dormant_sent.binary_search(&id).is_ok()
+            }
+            ManagedTabAction::Unload if row.can_unload => {
+                self.start_discard_probe(id, Some(profile))
+            }
+            ManagedTabAction::Close if row.can_close => {
+                let _ = self.operation_close(id);
+                self.items.tab(id).is_none()
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn apply_performance_setting(&mut self, key: &str, value: &str) {
@@ -305,6 +457,10 @@ impl Shell {
     /// Only ordinary web tabs may sleep. Favorites and the contents of
     /// pinned folders inherit the same keep-awake guarantee as pinned tabs.
     fn prevents_sleep(&self, id: ItemId) -> bool {
+        self.crash.unresponsive.contains(&id) || self.prevents_tab_action(id, false)
+    }
+
+    fn prevents_tab_action(&self, id: ItemId, closing_hung: bool) -> bool {
         // Settings and other full-window tools temporarily cover the user's
         // selection. Back should uncover the very same page or split.
         if self.window_visible
@@ -331,8 +487,11 @@ impl Shell {
         ) || self.items.tab(id).is_none_or(|tab| {
             tab.content != zephium_core::item::TabContent::Web
                 || tab.url.is_none()
-                || tab.loading
-                || tab.page_request.is_some()
+                || (tab.loading && !closing_hung)
+                || tab.page_request.as_deref().is_some_and(|request| {
+                    !closing_hung
+                        || !matches!(request, zephium_core::item::PageRequest::Unresponsive)
+                })
         }) || self.site_kept_awake(id)
             || self.keeps_running(id)
     }
@@ -511,6 +670,12 @@ impl Shell {
         self.crash
             .unresponsive_waits
             .retain(|id, _| self.items.tab(*id).is_some_and(TabState::has_view));
+        self.crash
+            .unresponsive
+            .retain(|id| self.items.tab(*id).is_some_and(TabState::has_view));
+        self.residency
+            .revisions
+            .retain(|id, _| self.items.tab(*id).is_some_and(TabState::has_view));
         self.zoom
             .pending
             .retain(|id, _| self.items.tab(*id).is_some_and(TabState::has_view));
@@ -656,13 +821,23 @@ impl Shell {
         // cannot be lost between deciding who sleeps and arming the timer.
         let mut dormant = Vec::new();
         let mut next = None;
-        if self.residency.sleeping {
+        if self.residency.sleeping || !self.residency.manual_sleep.is_empty() {
             let now = std::time::Instant::now();
             for id in self.items.view_ids() {
-                if shown.contains(&id)
-                    || self.residency.discard_probes.contains_key(&id)
-                    || self.prevents_sleep(id)
+                if shown.contains(&id) || self.prevents_sleep(id) {
+                    self.residency.manual_sleep.remove(&id);
+                    continue;
+                }
+                if self.residency.discard_probes.contains_key(&id) {
+                    continue;
+                }
+                if self.residency.manual_sleep.contains(&id)
+                    || (self.residency.sleeping && self.inactive_under_pressure(id))
                 {
+                    dormant.push(id);
+                    continue;
+                }
+                if !self.residency.sleeping {
                     continue;
                 }
                 let Some(at) = self.last_view_activity(id) else {
@@ -714,68 +889,87 @@ impl Shell {
             })
             .collect();
         if urgent {
-            // Memory is needed now: free the most with the fewest reloads.
+            // Under OS pressure, release pages of inactive profiles first.
+            // Within a profile free the most with the fewest reloads.
             candidates.sort_by_key(|id| {
                 (
+                    !self.inactive_under_pressure(*id),
                     std::cmp::Reverse(self.residency.page_bytes.get(id).copied()),
                     self.last_view_activity(*id).copied(),
                     *id,
                 )
             });
         } else {
-            candidates.sort_by_key(|id| (self.last_view_activity(*id).copied(), *id));
+            candidates.sort_by_key(|id| {
+                (
+                    !self.inactive_under_pressure(*id),
+                    self.last_view_activity(*id).copied(),
+                    *id,
+                )
+            });
         }
 
         let available =
             MAX_CONCURRENT_DISCARD_PROBES.saturating_sub(self.residency.discard_probes.len());
         for id in candidates.into_iter().take(available) {
-            let Some(next) = self.residency.next_discard_probe.checked_add(1) else {
-                // Reusing a process-local correlation id could accept a very
-                // late callback. Saturation permanently disables new probes.
-                break;
-            };
-            self.residency.next_discard_probe = next;
-            let probe = DiscardProbeId(next);
-            let deadline = std::time::Instant::now() + self.residency.discard_probe_timeout;
-            let Some(committed_url) = self
-                .items
-                .tab(id)
-                .and_then(|tab| tab.url.as_ref())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            self.residency.discard_probes.insert(
-                id,
-                PendingDiscardProbe::Probing {
-                    probe,
-                    committed_url,
-                    deadline,
-                },
-            );
-            // A suspended WebView2 cannot reliably execute the DOM query.
-            // Replace the desired dormant set first; main-thread FIFO then
-            // guarantees resume is requested before the probe evaluation.
-            let was_dormant = self.residency.dormant_sent.contains(&id);
-            if was_dormant {
-                self.residency.dormant_sent.retain(|dormant| *dormant != id);
-                self.engine.set_dormant(self.residency.dormant_sent.clone());
-            }
-            if !self.engine.probe_discard_safety(id, probe) {
-                self.residency.discard_probes.remove(&id);
-                self.protect_discard_candidate(id);
-                if was_dormant {
-                    self.residency.dormant_sent.push(id);
-                    self.residency.dormant_sent.sort();
-                    self.engine.set_dormant(self.residency.dormant_sent.clone());
-                }
-                continue;
-            }
-            if let Some(queue) = &self.self_queue {
-                queue.schedule_discard_probe(id, probe, deadline);
-            }
+            self.start_discard_probe(id, None);
         }
         false
+    }
+
+    fn start_discard_probe(&mut self, id: ItemId, requested: Option<ProfileId>) -> bool {
+        if self.residency.discard_probes.len() >= MAX_CONCURRENT_DISCARD_PROBES
+            || self.residency.discard_probes.contains_key(&id)
+        {
+            return false;
+        }
+        let Some(next) = self.residency.next_discard_probe.checked_add(1) else {
+            // Reusing a process-local correlation id could accept a very
+            // late callback. Saturation permanently disables new probes.
+            return false;
+        };
+        self.residency.next_discard_probe = next;
+        let probe = DiscardProbeId(next);
+        let deadline = std::time::Instant::now() + self.residency.discard_probe_timeout;
+        let Some(committed_url) = self
+            .items
+            .tab(id)
+            .and_then(|tab| tab.url.as_ref())
+            .map(ToString::to_string)
+        else {
+            return false;
+        };
+        self.residency.discard_probes.insert(
+            id,
+            PendingDiscardProbe::Probing {
+                probe,
+                committed_url,
+                deadline,
+                requested,
+            },
+        );
+        // A suspended WebView2 cannot reliably execute the DOM query.
+        // Replace the desired dormant set first; main-thread FIFO then
+        // guarantees resume is requested before the probe evaluation.
+        let was_dormant = self.residency.dormant_sent.contains(&id);
+        if was_dormant {
+            self.residency.dormant_sent.retain(|dormant| *dormant != id);
+            self.engine.set_dormant(self.residency.dormant_sent.clone());
+        }
+        if !self.engine.probe_discard_safety(id, probe) {
+            self.residency.discard_probes.remove(&id);
+            self.protect_discard_candidate(id);
+            if was_dormant {
+                self.residency.dormant_sent.push(id);
+                self.residency.dormant_sent.sort();
+                self.engine.set_dormant(self.residency.dormant_sent.clone());
+            }
+            return false;
+        }
+        if let Some(queue) = &self.self_queue {
+            queue.schedule_discard_probe(id, probe, deadline);
+        }
+        true
     }
 
     pub(super) fn discard_protected_leaves(&self) -> std::collections::HashSet<ItemId> {
@@ -836,6 +1030,26 @@ impl Shell {
         if self.prevents_discard(id) {
             return false;
         }
+        if let Some(
+            PendingDiscardProbe::Probing {
+                requested: Some(profile),
+                ..
+            }
+            | PendingDiscardProbe::Closing {
+                requested: Some(profile),
+                ..
+            },
+        ) = self.residency.discard_probes.get(&id)
+        {
+            // Manual unload bypasses only age and warmth. A switch of profile,
+            // space, selection or any new protection cancels the request.
+            return self.managed_scope(*profile, id) && !self.managed_tab_active(id);
+        }
+        // The user explicitly chose suspension over unloading. A fresh
+        // foreground visit or an explicit unload ends that choice.
+        if self.residency.manual_sleep.contains(&id) {
+            return false;
+        }
         if self.discard_is_urgent(live_count) {
             return true;
         }
@@ -851,13 +1065,18 @@ impl Shell {
                     && self.idle_for(id, self.residency.heavy_grace())))
     }
 
+    fn inactive_under_pressure(&self, id: ItemId) -> bool {
+        self.residency.memory_pressure != MemoryPressure::Normal
+            && self.profile_of_item(id) != self.windows.focused().map(|window| window.profile)
+    }
+
     /// The most recently active hidden pages, kept resident for fast switching.
     fn warm_views(&self, protected: &std::collections::HashSet<ItemId>) -> Warmth {
         let mut hidden: Vec<ItemId> = self
             .items
             .view_ids()
             .into_iter()
-            .filter(|id| !protected.contains(id))
+            .filter(|id| !protected.contains(id) && !self.inactive_under_pressure(*id))
             .collect();
         hidden.sort_by_key(|id| std::cmp::Reverse((self.last_view_activity(*id).copied(), *id)));
         Warmth {
@@ -965,6 +1184,7 @@ impl Shell {
             probe: pending,
             committed_url,
             deadline,
+            requested,
         }) = self.residency.discard_probes.get(&id).cloned()
         else {
             return;
@@ -991,6 +1211,7 @@ impl Shell {
             id,
             PendingDiscardProbe::Closing {
                 probe,
+                requested,
                 recreate: false,
                 deferred_navigation: None,
                 reload_on_refusal: false,
@@ -1019,6 +1240,7 @@ impl Shell {
             deferred_navigation,
             recreate,
             reload_on_refusal,
+            ..
         }) = self.residency.discard_probes.get(&id).cloned()
         else {
             return;
@@ -1107,6 +1329,7 @@ impl Shell {
     }
 
     pub(super) fn record_view_creation(&mut self, id: ItemId) {
+        self.revise_managed_tab(id);
         self.residency.inactive_since.remove(&id);
         self.residency
             .resident_since
@@ -1114,6 +1337,10 @@ impl Shell {
     }
 
     pub(super) fn record_view_retirement(&mut self, id: ItemId) {
+        self.crash.unresponsive.remove(&id);
+        self.crash.unresponsive_waits.remove(&id);
+        self.residency.revisions.remove(&id);
+        self.residency.manual_sleep.remove(&id);
         self.residency.resident_since.remove(&id);
         self.residency.inactive_since.remove(&id);
         self.residency.declined_while_idle.remove(&id);

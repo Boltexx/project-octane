@@ -41,6 +41,8 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   var beforeUnload = [];
   var audioContexts = new Set();
   var captureTracks = new Set();
+  var clonedTracks = new Set();
+  var cloneUncertain = false;
   var MAX_TRACKED = 4096;
   // Ordinary article and app pages exceed a few thousand elements. One bounded
   // walk per probe of a hidden page costs milliseconds.
@@ -296,12 +298,24 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
     } catch (_) { uncertain = true; }
     return stream;
   }
-  function wrapMediaMethod(proto, name) {
+  function wrapMediaMethod(proto, name, cloneKind) {
     try {
       if (!proto || typeof proto[name] !== 'function') return;
       var original = proto[name];
       var wrapped = disguise(original, function(self, args) {
         var result = apply(original, self, args);
+        if (cloneKind) {
+          // A call can stop the original and keep only a cloned sender.
+          // clone() stays synchronous. Never extend a clone's lifetime.
+          try {
+            var tracks = cloneKind === 'stream' ? apply(getTracks, result, []) : [result];
+            for (var i = 0; i < tracks.length; i++) {
+              if (clonedTracks.size >= MAX_TRACKED) { cloneUncertain = true; break; }
+              clonedTracks.add(new WeakReference(tracks[i]));
+            }
+          } catch (_) { cloneUncertain = true; }
+          return result;
+        }
         return Promise.resolve(result).then(observeStream);
       });
       proto[name] = wrapped;
@@ -312,6 +326,12 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
   if (globalThis.MediaDevices) {
     mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getUserMedia'));
     mediaHooks.push(wrapMediaMethod(MediaDevices.prototype, 'getDisplayMedia'));
+  }
+  if (globalThis.MediaStreamTrack) {
+    mediaHooks.push(wrapMediaMethod(MediaStreamTrack.prototype, 'clone', 'track'));
+  }
+  if (globalThis.MediaStream) {
+    mediaHooks.push(wrapMediaMethod(MediaStream.prototype, 'clone', 'stream'));
   }
 
   var audioHooks = [];
@@ -345,10 +365,17 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = r#"(function(){
     var media = false;
     var mutedOnly = false;
     var audioContext = false;
-    var capture = false;
+    var capture = cloneUncertain;
     var frameInput = false;
     var localUncertain = uncertain;
     var localIncomplete = incomplete;
+    try {
+      clonedTracks.forEach(function(ref) {
+        var track = apply(weakDeref, ref, []);
+        if (track && liveTrack(track)) capture = true;
+        else clonedTracks.delete(ref);
+      });
+    } catch (_) { capture = true; }
     try {
       // Monitoring libraries commonly wrap these again; only beforeunload
       // tracking depends on them, and beforeunload is gated on input.

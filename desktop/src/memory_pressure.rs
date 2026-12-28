@@ -3,6 +3,32 @@
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
+#[cfg(target_os = "windows")]
+static LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn status() -> &'static str {
+    #[cfg(target_os = "windows")]
+    match LEVEL.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => "normal",
+        2 => "warning",
+        3 => "critical",
+        _ => "unknown",
+    }
+    #[cfg(not(target_os = "windows"))]
+    "unknown"
+}
+
+#[cfg(target_os = "windows")]
+fn publish(tier: zephium_core::ports::engine::MemoryPressure) {
+    use zephium_core::ports::engine::MemoryPressure;
+    let level = match tier {
+        MemoryPressure::Normal => 1,
+        MemoryPressure::Warning => 2,
+        MemoryPressure::Critical => 3,
+    };
+    LEVEL.store(level, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn install(app: &tauri::AppHandle) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if let Some(shell) = app.try_state::<zephium_app::Handle>() {
@@ -233,6 +259,7 @@ mod native {
                     let Some(mut tier) = read() else {
                         return;
                     };
+                    super::publish(tier);
                     // Launching under pressure is not a normal machine.
                     if tier != MemoryPressure::Normal {
                         let _ = shell.dispatch(Command::SetMemoryPressure(tier));
@@ -267,6 +294,7 @@ mod native {
                         };
                         if next != tier {
                             tier = next;
+                            super::publish(tier);
                             let _ = shell.dispatch(Command::SetMemoryPressure(tier));
                         }
                     }

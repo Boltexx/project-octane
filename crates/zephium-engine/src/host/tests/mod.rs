@@ -227,15 +227,17 @@ fn collapsed_split_leaves_hide_without_invalid_native_bounds_and_reappear_on_res
         env!("CARGO_MANIFEST_DIR"),
         "/src/platform/windows/stage.rs"
     ));
-    let windows_layout = windows
-        .split("let pane_rects = tree")
-        .nth(1)
-        .expect("Windows pane geometry")
-        .split("let mut parent_screen")
-        .next()
+    // Both the single-pane path and split layout use this projection.
+    // Reject collapsed bounds before passing visibility to placement_delta.
+    let (_, windows_layout) = windows
+        .split_once("let pane_rects = PaneRects::new(")
+        .expect("Windows pane geometry");
+    let (windows_layout, _) = windows_layout
+        .split_once("let mut delta = placement_delta(")
         .expect("bounded Windows pane geometry");
-    assert!(windows_layout.contains(".filter_map"));
-    assert!(windows_layout.contains("rounded_native_size"));
+    assert!(windows_layout.contains("rounded_native_size(rect.width, rect.height, scale)?"));
+    assert!(windows_layout.contains("let rect = pane_rects.get(id);"));
+    assert!(windows_layout.contains("&& rect.is_some()"));
     assert!(!windows_layout.contains(".max(0)"));
 
     let linux = include_str!(concat!(
@@ -894,6 +896,7 @@ fn raw_native_media_surfaces_are_deny_only_or_exactly_brokered_per_view() {
     assert!(raw_policy.contains("with_permission_handler(move |kind|"));
     assert!(raw_policy.contains("permission_presentation.load(Ordering::Acquire)"));
     assert!(raw_policy.contains("permission_window_is_foreground(permission_window)"));
+    assert!(raw_policy.contains("visible_permission_source("));
     assert!(source.contains("with_permission_request_handler(move |request|"));
     assert!(source.contains("page_permissions::admit_native_request("));
 

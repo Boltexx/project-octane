@@ -7,10 +7,11 @@
   import PreferenceSwitch from "../PreferenceSwitch.svelte";
   import PreferenceSelect from "../PreferenceSelect.svelte";
   import PerformanceExceptions from "../PerformanceExceptions.svelte";
+  const profile = $derived(tabs.profile());
 </script>
 
-{#if IS_WINDOWS && tabs.profile()?.id}
-  <ResourceMonitor profile={tabs.profile()!.id} />
+{#if IS_WINDOWS && profile?.id && (profile.kind === "default" || profile.kind === "named")}
+  {#key profile.id}<ResourceMonitor profile={profile.id} />{/key}
 {/if}
 <SettingsGroup title={m.settings_sleeping_tabs()}
   ><PreferenceSwitch id="performance.sleep" preference="performance.sleep" /><PreferenceSelect

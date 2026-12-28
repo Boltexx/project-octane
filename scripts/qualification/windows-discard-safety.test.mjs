@@ -103,3 +103,67 @@ test("a running audio context still vetoes suspension on a protected page", asyn
     await browser.close();
   }
 });
+
+test("live synthetic camera and microphone tracks veto sleep and discard without a media element", async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.EDENIUM_TEST_CHROMIUM || undefined,
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: "<!doctype html><body>Call</body>",
+      }),
+    );
+    await page.addInitScript({ content: bootstrap });
+    await Promise.all([
+      page.waitForURL("https://fixture.invalid/"),
+      page.evaluate(() => location.replace("https://fixture.invalid/")),
+    ]);
+    await page.evaluate(async () => {
+      window.stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: true,
+      });
+    });
+    const tracks = () =>
+      page.evaluate(() =>
+        window.stream
+          .getTracks()
+          .map((track) => track.readyState)
+          .sort(),
+      );
+    assert.deepEqual(await tracks(), ["live", "live"]);
+    assert.equal((await page.evaluate(suspend)) & 64, 64);
+    assert.equal((await page.evaluate(discard)) & 64, 64);
+    await page.evaluate(() => window.stream.getVideoTracks()[0].stop());
+    assert.equal((await page.evaluate(suspend)) & 64, 64);
+    assert.equal((await page.evaluate(discard)) & 64, 64);
+    assert.deepEqual(await tracks(), ["ended", "live"]);
+    await page.evaluate(() => {
+      window.clonedStream = window.stream.clone();
+      window.stream.getAudioTracks()[0].stop();
+    });
+    await page.waitForFunction(() => performance.now() > 1500);
+    assert.deepEqual(await tracks(), ["ended", "ended"]);
+    assert.equal((await page.evaluate(suspend)) & 64, 64, "stream clone");
+    assert.equal((await page.evaluate(discard)) & 64, 64, "stream clone");
+    await page.evaluate(() => {
+      const source = window.clonedStream.getAudioTracks()[0];
+      window.clonedTrack = source.clone();
+      source.stop();
+    });
+    assert.equal((await page.evaluate(suspend)) & 64, 64, "track clone");
+    assert.equal((await page.evaluate(discard)) & 64, 64, "track clone");
+    await page.evaluate(() => window.clonedTrack.stop());
+    assert.equal(await page.evaluate(suspend), 1);
+    assert.equal(await page.evaluate(discard), 1);
+  } finally {
+    await browser.close();
+  }
+});

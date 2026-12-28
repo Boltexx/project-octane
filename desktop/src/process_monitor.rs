@@ -1,4 +1,4 @@
-//! Read-only, on-demand metrics for this Octane process and its own WebView2
+//! On-demand metrics for this Octane process and its own WebView2
 //! descendants. Neither process IDs to inspect nor paths come from JavaScript.
 use crate::{authorize, AtomicFlagReset, CallerPolicy, Handle, ProfileId};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +12,9 @@ pub(crate) struct BrowserResources {
     unloaded: u32,
     protected: u32,
     processes: Vec<BrowserProcessUsage>,
+    tabs: Vec<BrowserTabUsage>,
+    startup_ms: Option<u32>,
+    memory_pressure: String,
     partial: bool,
 }
 
@@ -19,8 +22,104 @@ pub(crate) struct BrowserResources {
 pub(crate) struct BrowserProcessUsage {
     pid: u32,
     host: bool,
+    role: Option<String>,
+    tab_id: Option<String>,
+    extension_id: Option<String>,
     memory_mib: f64,
     cpu_percent: Option<f64>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+pub(crate) struct BrowserTabUsage {
+    id: String,
+    title: String,
+    revision: String,
+    state: String,
+    active: bool,
+    protected: bool,
+    unresponsive: bool,
+    can_sleep: bool,
+    can_unload: bool,
+    can_close: bool,
+}
+
+impl From<zephium_app::TabLifecycleRow> for BrowserTabUsage {
+    fn from(row: zephium_app::TabLifecycleRow) -> Self {
+        Self {
+            id: row.id.to_string(),
+            title: row.title,
+            revision: row.revision.to_string(),
+            state: row.state.into(),
+            active: row.active,
+            protected: row.protected,
+            unresponsive: row.unresponsive,
+            can_sleep: row.can_sleep,
+            can_unload: row.can_unload,
+            can_close: row.can_close,
+        }
+    }
+}
+
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BrowserTabAction {
+    Sleep,
+    Unload,
+    Close,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn browser_tab_action(
+    caller: WebviewWindow,
+    profile: String,
+    id: String,
+    revision: String,
+    action: BrowserTabAction,
+) -> bool {
+    if !authorize(&caller, CallerPolicy::Main, "browser_tab_action")
+        || crate::shutdown_started(caller.app_handle())
+        || profile.len() > 64
+        || id.len() > crate::MAX_ITEM_ID_BYTES
+        || revision.len() > 20
+    {
+        return false;
+    }
+    let Some(owner) = ProfileId::parse(&profile).filter(|p| p.to_string() == profile) else {
+        return false;
+    };
+    let Some(tab) = crate::ItemId::parse(&id).filter(|t| t.to_string() == id) else {
+        return false;
+    };
+    let Some(version) = revision
+        .parse::<u64>()
+        .ok()
+        .filter(|v| v.to_string() == revision)
+    else {
+        return false;
+    };
+    let Some(shell) = caller.try_state::<Handle>() else {
+        return false;
+    };
+    // The actor rechecks focus, current navigation, eligibility and protection.
+    // No OS process is ever killed, even for an unresponsive tab.
+    let response = shell.manage_tab(
+        owner,
+        tab,
+        version,
+        match action {
+            BrowserTabAction::Sleep => zephium_app::ManagedTabAction::Sleep,
+            BrowserTabAction::Unload => zephium_app::ManagedTabAction::Unload,
+            BrowserTabAction::Close => zephium_app::ManagedTabAction::Close,
+        },
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        response
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 static SAMPLING: AtomicBool = AtomicBool::new(false);
@@ -39,7 +138,8 @@ pub(crate) async fn browser_resources(
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .ok()?;
     let guard = AtomicFlagReset(&SAMPLING);
-    let response = caller.try_state::<Handle>()?.tab_lifecycle();
+    let shell = caller.try_state::<Handle>()?.inner().clone();
+    let response = shell.tab_lifecycle();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let tabs = response
@@ -49,7 +149,36 @@ pub(crate) async fn browser_resources(
             return None;
         }
         #[cfg(target_os = "windows")]
-        let (processes, partial) = windows_usage::sample()?;
+        let (processes, partial, tabs) = {
+            let since = std::time::SystemTime::now();
+            let (send, receive) = std::sync::mpsc::channel();
+            let _ = caller.run_on_main_thread(move || {
+                zephium_engine::query_process_attribution(expected, send)
+            });
+            let hints = receive
+                .recv_timeout(std::time::Duration::from_millis(650))
+                .unwrap_or_default();
+            let current = shell
+                .tab_lifecycle()
+                .recv_timeout(std::time::Duration::from_millis(500))
+                .ok()??;
+            if current.profile != expected {
+                return None;
+            }
+            let revisions: std::collections::HashMap<_, _> = current
+                .tabs
+                .iter()
+                .map(|tab| (tab.id, tab.revision))
+                .collect();
+            let stable: std::collections::HashSet<_> = tabs
+                .tabs
+                .iter()
+                .filter(|tab| revisions.get(&tab.id) == Some(&tab.revision))
+                .map(|tab| tab.id)
+                .collect();
+            let (processes, partial) = windows_usage::sample(since, hints, &stable)?;
+            (processes, partial, current)
+        };
         #[cfg(not(target_os = "windows"))]
         let (processes, partial) = (Vec::new(), true);
         Some(BrowserResources {
@@ -59,6 +188,12 @@ pub(crate) async fn browser_resources(
             unloaded: tabs.unloaded,
             protected: tabs.protected,
             processes,
+            tabs: tabs.tabs.into_iter().map(Into::into).collect(),
+            #[cfg(target_os = "windows")]
+            startup_ms: crate::diagnostics::startup::ui_ms(),
+            #[cfg(not(target_os = "windows"))]
+            startup_ms: None,
+            memory_pressure: crate::memory_pressure::status().into(),
             partial,
         })
     })
@@ -208,7 +343,19 @@ mod windows_usage {
         Some((ticks as f64 / (100_000.0 * seconds * cores)).clamp(0.0, 100.0))
     }
 
-    pub(super) fn sample() -> Option<(Vec<BrowserProcessUsage>, bool)> {
+    pub(super) fn sample(
+        since: std::time::SystemTime,
+        hints: Vec<zephium_engine::ProcessAttribution>,
+        stable: &std::collections::HashSet<crate::ItemId>,
+    ) -> Option<(Vec<BrowserProcessUsage>, bool)> {
+        let hints: HashMap<_, _> = hints.into_iter().map(|row| (row.pid, row)).collect();
+        // FILETIME is measured in 100 ns units since 1601. A process born
+        // after the WebView2 request could have reused a recently freed PID.
+        let cutoff = since
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_nanos() / 100 + 116_444_736_000_000_000)
+            .unwrap_or_default();
         let root = std::process::id();
         let tree = children();
         let missing = tree.is_none();
@@ -227,7 +374,16 @@ mod windows_usage {
                         cores,
                     )
                 });
+                let label = hints
+                    .get(&pid)
+                    .filter(|_| pid != root && u128::from(row.created) <= cutoff);
                 BrowserProcessUsage {
+                    role: label.map(|hint| hint.role.to_owned()),
+                    extension_id: label.and_then(|hint| hint.extension.clone()),
+                    tab_id: label
+                        .and_then(|hint| hint.tab)
+                        .filter(|tab| stable.contains(tab))
+                        .map(|tab| tab.to_string()),
                     pid,
                     host: pid == root,
                     memory_mib: row.private as f64 / 1_048_576.0,
@@ -247,7 +403,8 @@ mod windows_usage {
 
         #[test]
         fn current_host_is_readable_without_a_browser_session() {
-            let (rows, _) = sample().unwrap();
+            let (rows, _) =
+                sample(std::time::SystemTime::now(), vec![], &Default::default()).unwrap();
             assert!(rows[0].host && rows[0].memory_mib > 0.0);
             assert_eq!(rows[0].pid, std::process::id());
         }

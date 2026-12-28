@@ -641,6 +641,34 @@ pub(crate) fn try_perform_extension_command(event: &objc2_app_kit::NSEvent) -> b
     })
 }
 
+/// A WebView2 permission callback needs a synchronous answer. Never queue
+/// one across a layout change or grant it while the host is re-entered.
+#[cfg(target_os = "windows")]
+pub(super) fn visible_permission_source(permit: &Arc<std::sync::atomic::AtomicBool>) -> bool {
+    if HOST_SEALED.with(Cell::get) || HOST_INSTALLING.with(Cell::get) {
+        return false;
+    }
+    HOST.with(|slot| {
+        let Ok(slot) = slot.try_borrow() else {
+            return false;
+        };
+        slot.as_ref().is_some_and(|host| {
+            // A warm spare receives its tab ID after construction. Resolve
+            // its exact physical controller at the time of the request.
+            host.views.iter().any(|(id, view)| {
+                Arc::ptr_eq(&view.presentation_permit, permit)
+                    && view.event_permit.active_token().is_some()
+                    && !host.hidden.contains(id)
+                    && !host.dormant.contains(id)
+                    && host
+                        .stages
+                        .values()
+                        .any(|stage| stage.permits_prompt(*id, permit))
+            })
+        })
+    })
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn try_open_windows_extension_tab(
     runtime: zephium_core::extensions::ExtensionRuntimeInstance,

@@ -468,6 +468,26 @@ fn failed_shutdown_replays_only_late_critical_callbacks() {
 }
 
 #[test]
+fn rejected_or_abandoned_manager_actions_settle_as_false() {
+    let queue = CommandQueue::new();
+    let handle = Handle::new(queue.clone());
+    let request = || {
+        handle.manage_tab(
+            ProfileId::from(1),
+            ItemId::from(2),
+            3,
+            crate::ManagedTabAction::Close,
+        )
+    };
+    let pending = request();
+    let command = queue.try_recv().expect("admitted");
+    finish_unprocessed_command(command, ShutdownOutcome::Unclean);
+    assert!(!pending.try_recv().unwrap());
+    let _shutdown = handle.shutdown();
+    assert!(!request().try_recv().unwrap());
+}
+
+#[test]
 fn last_public_handle_closes_actor_queue_and_wakes_ticker() {
     let queue = CommandQueue::new();
     let first = Handle::new(queue.clone());

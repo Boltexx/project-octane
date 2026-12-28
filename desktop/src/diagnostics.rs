@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+pub(crate) mod startup;
+
 const CRASH_REPORT: &str = "last-crash.txt";
 
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();

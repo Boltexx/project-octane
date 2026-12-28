@@ -277,11 +277,112 @@ fn starting_with_pages_opens_the_list_in_front_and_loads_no_restored_tab() {
         .iter()
         .filter(|call| call.starts_with("create "))
         .collect();
-    assert_eq!(created.len(), 2, "{calls:?}");
+    assert_eq!(created.len(), 1, "{calls:?}");
     assert!(created[0].ends_with("https://docs.example.org/ [default]"));
     assert!(created[0].contains(&front.to_string()));
-    assert!(created[1].ends_with("https://news.example.net/a [default]"));
     assert!(calls.iter().all(|call| !call.contains(&first.to_string())));
+    let news = shell2.open_tab_for("https://news.example.net/a").unwrap();
+    assert!(!shell2.items.tab(news).unwrap().has_view());
+    shell2.handle(Command::Activate(news));
+    assert!(engine2
+        .calls()
+        .iter()
+        .any(|call| call.starts_with("create ")
+            && call.contains(&news.to_string())
+            && call.ends_with("https://news.example.net/a [default]")));
+}
+
+#[test]
+fn full_startup_list_creates_only_the_front_view_and_preserves_order_until_activated() {
+    let store = Arc::new(FakeStore::default());
+    let pages: Vec<_> = (0..zephium_core::preferences::MAX_STARTUP_PAGES)
+        .map(|n| format!("https://example.org/{n}"))
+        .collect();
+    store.settings.lock().unwrap().extend([
+        ("tabs.startup".to_owned(), "pages".to_owned()),
+        ("tabs.startup-pages".to_owned(), pages.join("\n")),
+    ]);
+    let (mut shell, engine, screen) = setup_with(store.clone());
+    shell.handle(Command::Bootstrap);
+    let ids = shell.today_tabs(shell.windows.focused().unwrap().space);
+    assert_eq!(ids.len(), pages.len());
+    assert_eq!(ids[0], active_id(&screen));
+    let creations = || {
+        engine
+            .calls()
+            .iter()
+            .filter(|line| line.starts_with("create "))
+            .count()
+    };
+    assert_eq!(creations(), 1);
+    for (id, url) in ids.iter().zip(&pages).skip(1) {
+        let tab = shell.items.tab(*id).unwrap();
+        assert_eq!(tab.url.as_ref().unwrap().as_str(), url);
+        assert!(!tab.has_view());
+    }
+    // Reloading chrome must not reopen the list. A background entry must
+    // also survive a session restart before it has ever been selected.
+    shell.handle(Command::Bootstrap);
+    assert_eq!(last(&screen).tabs.len(), pages.len());
+    assert_eq!(creations(), 1);
+    shell.persist();
+    store
+        .settings
+        .lock()
+        .unwrap()
+        .insert("tabs.startup".into(), "new-tab".into());
+    let (mut restored, engine, screen) = setup_with(store);
+    restored.handle(Command::Bootstrap);
+    assert!(engine
+        .calls()
+        .iter()
+        .all(|line| !line.starts_with("create ")));
+    let target = *ids.last().unwrap();
+    restored.handle(Command::Activate(target));
+    assert_eq!(active_id(&screen), target);
+    assert_eq!(restored.open_tab_for(pages.last().unwrap()), Some(target));
+    assert_eq!(
+        engine
+            .calls()
+            .iter()
+            .filter(|line| line.starts_with("create "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn startup_list_reuses_background_tabs_only_when_requested_without_archiving_or_loading_them() {
+    for switch in [true, false] {
+        let store = Arc::new(FakeStore::default());
+        let (mut shell, _, screen) = setup_with(store.clone());
+        shell.handle(Command::Bootstrap);
+        let existing = active_id(&screen);
+        navigate_and_commit(&mut shell, existing, "example.org/news");
+        shell.items.set_last_active(existing, 1);
+        shell.persist();
+        store.settings.lock().unwrap().extend([
+            ("tabs.startup".into(), "pages".into()),
+            (
+                "tabs.startup-pages".into(),
+                "example.net\nexample.org/news".into(),
+            ),
+            ("tabs.switch-to-open".into(), switch.to_string()),
+            (
+                "tabs.archive".into(),
+                if switch { "12h" } else { "never" }.into(),
+            ),
+        ]);
+        let (mut restored, engine, screen) = setup_with(store);
+        restored.handle(Command::Bootstrap);
+        assert_eq!(last(&screen).tabs.len(), if switch { 2 } else { 3 });
+        assert_ne!(active_id(&screen), existing);
+        assert!(!restored.items.tab(existing).unwrap().has_view());
+        assert!(engine
+            .calls()
+            .iter()
+            .all(|line| !line.contains("example.org/news")));
+    }
 }
 
 #[test]

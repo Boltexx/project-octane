@@ -10,7 +10,31 @@ WebView2 children. Private committed memory is reported in MiB. CPU is a share
 of the machine's processing capacity and needs two samples. Missing processes
 result in a partial reading.
 
-Pause updates or leave the page to stop polling. The monitor only reads usage.
+Filter by tab title. A tab's CPU and private memory include only renderers
+that WebView2 unambiguously maps to that tab. A shared renderer contributes
+once to the total. An extension gets a label only when the associated frames
+identify one extension. Background workers may have no associated frames.
+Missing per-tab numbers mean that attribution was unavailable.
+
+Sleep asks WebView2 to suspend an eligible background page. Selecting the
+tab wakes it. Unload requests a page safety check before releasing its view.
+Reopening an unloaded page loads its URL again. A timeout, active capture or
+edited form can prevent unloading. Close tab applies to unresponsive
+background pages and can lose unsaved work. The native host checks the
+current profile, tab revision and protections again on confirmation.
+No action terminates a shared process. Private tabs stay out of this list.
+
+Pause updates or leave the page to stop polling. While visible, Task Manager
+checks private memory every two seconds. A sustained rise of over 128 MiB
+and over 25% across five minutes with stable tab and process counts triggers
+a notice. This is a reason to investigate. A memory leak needs independent
+confirmation. Missing data, long gaps or changes in counts reset the window.
+
+The startup figure measures time to the first window. The local
+`edenium.log` records `startup_timing` for the first browser or onboarding
+window and, when available, the first HTTP(S) page paint within 30 seconds.
+Onboarding excludes that page sample. The clock field distinguishes process
+creation from the fallback Rust entry point. The timing lines omit URLs.
 
 ## Regression checks
 
@@ -29,6 +53,59 @@ Pause updates or leave the page to stop polling. The monitor only reads usage.
 4. Repeat with 10, 30 and 100 tabs. Record browser startup and private memory
    separately from tab-strip timings. Use the same Windows account, WebView2
    version, extensions, page set and power mode in each comparison.
+
+5. Confirm that sleeping, unloading and closing require a current eligible
+   tab. Switch profile or navigate during confirmation and check that the
+   action is canceled. Try a cloned microphone track with its original
+   stopped. Check that the last live track still prevents sleep and unload.
+6. Set ten startup URLs. Check the first view and select a deferred tab.
+   Check its URL and that session restore still follows the saved selection.
+   With private browsing in front, apply memory pressure in a test VM and
+   check that protected pages survive. Normal profile switches keep the
+   previous teardown behavior.
+
+## Windows process measurements
+
+Run the following from the repository root with no other QA instance open.
+The separate QA build skips onboarding and receives a new profile for each
+run. The harness will refuse a regular Octane executable. This QA feature requires
+a debug build. Use these results for regression testing only. For release
+comparisons run the passive sampler below on matching production builds.
+
+```powershell
+pnpm -C frame build
+if ($LASTEXITCODE) { throw 'Frontend build failed' }
+pnpm -C desktop exec tauri build --debug --features file-workflows-qa --config tauri.files-qa.windows.conf.json --no-bundle --no-sign
+if ($LASTEXITCODE) { throw 'QA build failed' }
+node scripts/qualification/windows-tab-benchmark.mjs octane chrome edge
+```
+
+Set `OCTANE_CHROME_EXE` or `OCTANE_EDGE_EXE` for nonstandard installations.
+The harness sends batches of up to ten loopback pages with unique load
+receipts, increasing the total to 1, 10, 30 and 100. After a three-second
+settling delay it samples each process family for 15 seconds by default.
+Set `OCTANE_SAMPLE_SECONDS` to 5–3600 to change the duration. Inspect
+`target/performance/run-*/report.json`, per-stage metadata and CSV files.
+Batch time covers just the pages added at each stage. The first batch
+includes launch. Load receipts alone cannot establish that every page is
+still resident. Reject partial runs when comparing browsers. Use the same
+hardware and power settings and repeat runs with the machine otherwise idle.
+The separate `control` argument verifies the harness with headless Chromium
+and produces no desktop browser comparison.
+
+To check video or extensions, use dedicated test profiles. With the verified
+browser PID in `$browserPid`, run the sampler once per scenario and give each
+one a new directory. It only observes the existing process family.
+
+```powershell
+.\scripts\qualification\windows-browser-resources.ps1 -RootProcessId $browserPid -Seconds 300 -OutputDirectory target\performance\video-4k
+```
+
+Repeat the same 2160p playback segment and record codec and dropped frames.
+Compare idle, Bitwarden only, Surfshark only and both enabled. Test a second
+profile with a different VPN location and verify each exit location again
+after switching. Avoid recording credentials, vault data or IP addresses.
+Repeat at steady load for up to an hour when checking memory growth.
 
 ## Measured tab-strip cost
 
@@ -55,7 +132,7 @@ Use a Windows x64 development machine with locked project dependencies, the
 WiX assembly through `-WixDll`. Run from the repository root in PowerShell.
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.4.1'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.4.2'
 pnpm -C desktop exec tauri build --features custom-protocol --no-bundle --no-sign
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
 .\desktop\windows\build-installer.ps1
@@ -82,7 +159,7 @@ The application identifier remains `app.edenium`. Development and QA builds
 with their own identifiers keep separate folders.
 
 Close all earlier versions before upgrading. If the old directory is locked,
-wait for the previous process to exit and reopen 1.4.1. If both directories
+wait for the previous process to exit and reopen Octane. If both directories
 exist, Octane stops to avoid merging or replacing profiles. With the browser
 closed, back up both folders outside the two locations, then leave only the
 profile set to use in `%APPDATA%\OctaneBrowserData`. Avoid running older

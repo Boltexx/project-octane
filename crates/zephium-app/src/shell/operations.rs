@@ -459,34 +459,64 @@ impl Shell {
         }
     }
 
-    /// Opens the startup list. The tab launch put in front is the first
-    /// page's, the rest follow it, and the first stays in front.
+    /// Keep the first startup page in front. Like restored background tabs,
+    /// the rest need neither a controller nor a network request until selected.
     pub(super) fn open_startup_pages(&mut self) {
+        let Some(window) = self.windows.focused() else {
+            return;
+        };
+        if self.profile_deletion_quarantines(window.profile) {
+            return;
+        }
+        let placement = Placement::Space {
+            space: window.space,
+            section: SpaceSection::Today,
+        };
         let mut pages = self.tab_preferences.startup_pages.clone().into_iter();
-        let blank = self
-            .windows
-            .focused()
-            .and_then(|window| window.active)
+        let blank = window
+            .active
             .filter(|id| self.items.tab(*id).is_some_and(|tab| tab.url.is_none()));
         let Some(first) = pages.next() else {
             return;
         };
-        let front = match blank {
-            Some(id) => {
-                let effects = self.items.navigate(id, &first);
-                let _ = self.commit(effects);
-                Some(id)
-            }
+        let effects = match blank {
+            Some(id) => self.items.navigate(id, &first),
             None => {
                 let _ = self.open_url_in_new_tab_at(first, tabs::NewTabPosition::End);
-                self.windows.focused().and_then(|window| window.active)
+                Vec::new()
             }
         };
+        let now = tabs::unix_millis();
+        let mut changed = false;
         for page in pages {
-            let _ = self.open_url_in_new_tab_at(page, tabs::NewTabPosition::End);
+            let existing = if self.tab_preferences.switch_to_open {
+                self.open_tab_for(&page)
+            } else {
+                None
+            };
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    let Some(url) = zephium_core::navigation::web_address(&page) else {
+                        continue;
+                    };
+                    let id = ItemId::generate();
+                    let title = url.host_str().unwrap_or_default().to_owned();
+                    if !self.items.insert_unloaded_tab(id, placement, url, &title) {
+                        continue;
+                    }
+                    id
+                }
+            };
+            // Including an existing tab in the startup list renews it for
+            // automatic archiving, even though it no longer steals focus.
+            if let Some(now) = now {
+                self.items.set_last_active(id, now);
+            }
+            changed = true;
         }
-        if let Some(front) = front {
-            let _ = self.operation_activate(front);
+        if changed || !effects.is_empty() {
+            let _ = self.commit(effects);
         }
     }
 

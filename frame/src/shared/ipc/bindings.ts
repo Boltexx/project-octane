@@ -418,8 +418,12 @@ export const commands = {
 	unloaded: number,
 	protected: number,
 	processes: BrowserProcessUsage[],
+	tabs: BrowserTabUsage[],
+	startup_ms: number | null,
+	memory_pressure: string,
 	partial: boolean,
 } | null>("browser_resources", { profile }),
+	browserTabAction: (profile: string, id: string, revision: string, action: BrowserTabAction) => __TAURI_INVOKE<boolean>("browser_tab_action", { profile, id, revision, action }),
 	blockerStats: (profile: string) => typedError<BlockerStatsView, null>(__TAURI_INVOKE("blocker_stats", { profile })),
 	blockerSetEnabled: (enabled: boolean) => __TAURI_INVOKE<OperationAdmission>("blocker_set_enabled", { enabled }),
 	blockerSiteChange: (context: BlockerSiteContext, action: BlockerSiteAction) => __TAURI_INVOKE<OperationAdmission>("blocker_site_change", { context, action }),
@@ -1246,6 +1250,9 @@ export type BrowserPasskeyAuthorizationView = "authorized" | "denied" | "not_det
 export type BrowserProcessUsage = {
 	pid: number,
 	host: boolean,
+	role: string | null,
+	tab_id: string | null,
+	extension_id: string | null,
 	memory_mib: number | null,
 	cpu_percent: number | null,
 };
@@ -1257,7 +1264,25 @@ export type BrowserResources = {
 	unloaded: number,
 	protected: number,
 	processes: BrowserProcessUsage[],
+	tabs: BrowserTabUsage[],
+	startup_ms: number | null,
+	memory_pressure: string,
 	partial: boolean,
+};
+
+export type BrowserTabAction = "sleep" | "unload" | "close";
+
+export type BrowserTabUsage = {
+	id: string,
+	title: string,
+	revision: string,
+	state: string,
+	active: boolean,
+	protected: boolean,
+	unresponsive: boolean,
+	can_sleep: boolean,
+	can_unload: boolean,
+	can_close: boolean,
 };
 
 /**

@@ -1,9 +1,290 @@
 use super::*;
+use crate::{ManagedTabAction, TabLifecycleRow};
 
 fn lifecycle(shell: &mut Shell) -> crate::TabLifecycle {
     let (reply, result) = sync_channel(1);
     shell.handle(Command::TabLifecycle { reply });
     result.try_recv().unwrap().unwrap()
+}
+
+fn row(shell: &mut Shell, id: ItemId) -> TabLifecycleRow {
+    lifecycle(shell)
+        .tabs
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+}
+
+fn manage(
+    shell: &mut Shell,
+    profile: ProfileId,
+    row: &TabLifecycleRow,
+    action: ManagedTabAction,
+) -> bool {
+    let (reply, result) = sync_channel(1);
+    shell.handle(Command::ManageTab {
+        profile,
+        id: row.id,
+        revision: row.revision,
+        action,
+        reply,
+    });
+    result.try_recv().unwrap()
+}
+
+fn managed_background() -> (Shell, Arc<FakeEngine>, Screen, ProfileId, ItemId) {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let profile = shell.windows.focused().unwrap().profile;
+    let first = active_id(&screen);
+    navigate_and_commit(&mut shell, first, "first.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "active.example");
+    (shell, engine, screen, profile, first)
+}
+
+#[test]
+fn manual_sleep_is_reversible_and_does_not_enable_automatic_sleep() {
+    let (mut shell, engine, screen, profile, first) = managed_background();
+    let active = active_id(&screen);
+    shell.handle(Command::SetAppSetting {
+        key: "performance.sleep".into(),
+        value: "false".into(),
+    });
+    let original = row(&mut shell, first);
+    assert!(original.can_sleep && original.can_unload && !original.can_close);
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &original,
+        ManagedTabAction::Close
+    ));
+    assert!(manage(
+        &mut shell,
+        profile,
+        &original,
+        ManagedTabAction::Sleep
+    ));
+    let sleeping = row(&mut shell, first);
+    assert_eq!(sleeping.state, "sleeping");
+    assert!(!sleeping.can_sleep && sleeping.can_unload);
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &original,
+        ManagedTabAction::Unload
+    ));
+    shell.handle(Command::Tick);
+    assert!(shell.residency.discard_probes.is_empty());
+    let before = engine.calls();
+    shell.handle(Command::Activate(first));
+    assert_eq!(row(&mut shell, first).state, "resident");
+    assert!(!engine.calls()[before.len()..]
+        .iter()
+        .any(|call| call.starts_with("create ")));
+    shell.residency.dormant_min = std::time::Duration::ZERO;
+    shell.handle(Command::Activate(active));
+    assert_eq!(lifecycle(&mut shell).sleeping, 0);
+}
+
+#[test]
+fn manual_unload_requires_a_fresh_safe_probe_and_ack_even_on_a_warm_tab() {
+    for (available, safe) in [(true, true), (true, false), (false, false)] {
+        let (mut shell, engine, _, profile, first) = managed_background();
+        engine
+            .reject_discard_probe
+            .store(!available, std::sync::atomic::Ordering::Release);
+        let target = row(&mut shell, first);
+        assert!(manage(
+            &mut shell,
+            profile,
+            &target,
+            ManagedTabAction::Sleep
+        ));
+        let sleeping = row(&mut shell, first);
+        assert_eq!(
+            manage(&mut shell, profile, &sleeping, ManagedTabAction::Unload),
+            available
+        );
+        if available {
+            assert!(!row(&mut shell, first).can_unload);
+            let (id, probe) = first_probing_discard(&shell);
+            assert_eq!(first, id);
+            shell.handle(Command::Tick);
+            shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+                id,
+                probe,
+                can_discard: safe,
+            }));
+            assert!(shell.items.tab(first).unwrap().has_view());
+            if safe {
+                shell.handle(Command::Engine(EngineEvent::ViewDiscarded {
+                    id,
+                    profile,
+                    probe,
+                }));
+                let unloaded = row(&mut shell, first);
+                assert_eq!(unloaded.state, "unloaded");
+                assert!(!unloaded.can_sleep && !unloaded.can_unload && !unloaded.can_close);
+                shell.handle(Command::Activate(first));
+                assert!(shell.items.tab(first).unwrap().has_view());
+                continue;
+            }
+        }
+        let refused = row(&mut shell, first);
+        assert!(refused.protected && !refused.can_unload);
+        assert_eq!(refused.state, "sleeping");
+        assert!(!engine
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("discard ")));
+    }
+}
+
+#[test]
+fn manual_actions_reject_stale_pages_private_profiles_and_foreground_splits() {
+    let (mut shell, engine, screen, profile, first) = managed_background();
+    let old = row(&mut shell, first);
+    commit_url(&mut shell, first, "https://first.example/");
+    assert_ne!(old.revision, row(&mut shell, first).revision);
+    assert!(!manage(&mut shell, profile, &old, ManagedTabAction::Sleep));
+    let target = row(&mut shell, first);
+    assert!(manage(
+        &mut shell,
+        profile,
+        &target,
+        ManagedTabAction::Unload
+    ));
+    let (id, probe) = first_probing_discard(&shell);
+    shell.handle(Command::Run("window.newPrivate".into()));
+    let private = shell.windows.focused().unwrap().profile;
+    navigate_and_commit(&mut shell, active_id(&screen), "private.example");
+    assert!(lifecycle(&mut shell).tabs.is_empty());
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &target,
+        ManagedTabAction::Unload
+    ));
+    assert!(!manage(
+        &mut shell,
+        private,
+        &target,
+        ManagedTabAction::Sleep
+    ));
+    shell.handle(Command::Engine(EngineEvent::DiscardSafety {
+        id,
+        probe,
+        can_discard: true,
+    }));
+    assert!(!engine
+        .calls()
+        .iter()
+        .any(|call| call.starts_with("discard ")));
+    shell.handle(Command::Run("window.showRegular".into()));
+    shell.handle(Command::SplitWith {
+        other: first,
+        axis: Axis::Row,
+    });
+    for current in lifecycle(&mut shell).tabs {
+        assert!(current.active && current.protected);
+        assert!(!manage(
+            &mut shell,
+            profile,
+            &current,
+            ManagedTabAction::Sleep
+        ));
+        assert!(!manage(
+            &mut shell,
+            profile,
+            &current,
+            ManagedTabAction::Unload
+        ));
+    }
+}
+
+#[test]
+fn managed_close_only_affects_the_current_hang_of_an_unprotected_background_tab() {
+    let (mut shell, _, screen, profile, first) = managed_background();
+    let active = active_id(&screen);
+    let responsive =
+        |id, responding| Command::Engine(EngineEvent::PageResponsiveness { id, responding });
+    shell.handle(responsive(active, false));
+    let front = row(&mut shell, active);
+    assert!(front.unresponsive && !front.can_close);
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &front,
+        ManagedTabAction::Close
+    ));
+    shell.handle(responsive(active, true));
+    shell.handle(responsive(first, false));
+    let stale = row(&mut shell, first);
+    assert!(stale.unresponsive && stale.can_close && !stale.can_unload && !stale.can_sleep);
+    shell.handle(responsive(first, true));
+    assert!(!row(&mut shell, first).unresponsive);
+    shell.handle(responsive(first, false));
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &stale,
+        ManagedTabAction::Close
+    ));
+    shell.handle(Command::SetTabEssential {
+        id: first,
+        essential: true,
+        before: None,
+    });
+    let pinned = row(&mut shell, first);
+    assert!(pinned.protected && !pinned.can_close);
+    assert!(!manage(
+        &mut shell,
+        profile,
+        &pinned,
+        ManagedTabAction::Close
+    ));
+    shell.handle(Command::SetTabEssential {
+        id: first,
+        essential: false,
+        before: None,
+    });
+    let hung = row(&mut shell, first);
+    assert!(manage(&mut shell, profile, &hung, ManagedTabAction::Close));
+    assert!(shell.items.tab(first).is_none());
+    assert_eq!(active_id(&screen), active);
+    assert!(shell.items.tab(active).unwrap().has_view());
+}
+
+#[test]
+fn warning_reclaims_inactive_regular_tabs_but_protects_manual_sleep_and_private_pages() {
+    use zephium_core::ports::engine::MemoryPressure;
+    let (mut shell, _, screen, profile, first) = managed_background();
+    let second = active_id(&screen);
+    let requested = row(&mut shell, first);
+    assert!(manage(
+        &mut shell,
+        profile,
+        &requested,
+        ManagedTabAction::Sleep
+    ));
+    shell.handle(Command::Run("window.newPrivate".into()));
+    assert_ne!(profile, shell.windows.focused().unwrap().profile);
+    let private = active_id(&screen);
+    navigate_and_commit(&mut shell, private, "private.example");
+    shell.handle(Command::Open);
+    navigate_and_commit(&mut shell, active_id(&screen), "front.example");
+    shell.residency.discard_idle_min = std::time::Duration::ZERO;
+    shell.handle(Command::SetMemoryPressure(MemoryPressure::Warning));
+    assert_eq!(first_probing_discard(&shell).0, second);
+    assert_eq!(shell.residency.discard_probes.len(), 1);
+    assert!(shell.residency.dormant_sent.contains(&first));
+    assert!(!shell.residency.discard_probes.contains_key(&private));
+    shell.handle(Command::SetMemoryPressure(MemoryPressure::Critical));
+    assert!(!shell.residency.discard_probes.contains_key(&private));
+    assert!(!shell.residency.discard_probes.contains_key(&first));
+    assert!(shell.residency.dormant_sent.contains(&first));
+    assert!(lifecycle(&mut shell).tabs.is_empty());
 }
 
 #[test]
@@ -65,6 +346,7 @@ fn lifecycle_counts_are_read_only_and_exclude_other_profiles_and_empty_tabs() {
         sleeping: 0,
         unloaded: 0,
         protected: 0,
+        tabs: Vec::new(),
     };
     assert_eq!(lifecycle(&mut shell), empty);
     navigate_and_commit(&mut shell, active_id(&screen), "regular.example");
@@ -75,7 +357,7 @@ fn lifecycle_counts_are_read_only_and_exclude_other_profiles_and_empty_tabs() {
         lifecycle(&mut shell),
         crate::TabLifecycle {
             profile: private,
-            ..empty
+            ..empty.clone()
         }
     );
     let first = active_id(&screen);
@@ -93,17 +375,22 @@ fn lifecycle_counts_are_read_only_and_exclude_other_profiles_and_empty_tabs() {
             resident: 1,
             sleeping: 1,
             protected: 2,
-            ..empty
+            ..empty.clone()
         }
     );
     assert_eq!(engine.calls(), before);
     assert!(!shell.residency.discard_probes.contains_key(&first));
     shell.handle(Command::Run("window.showRegular".into()));
+    let rows = lifecycle(&mut shell).tabs;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, active_id(&screen));
+    assert!(rows[0].active && rows[0].protected);
     assert_eq!(
         lifecycle(&mut shell),
         crate::TabLifecycle {
             resident: 1,
             protected: 1,
+            tabs: rows,
             ..empty
         }
     );
@@ -1018,6 +1305,14 @@ fn hidden_pages_with_sound_capture_or_picture_in_picture_stay_awake() {
     }));
     shell.handle(Command::Tick);
     assert!(!asleep(&engine), "audible");
+    let assert_protected = |shell: &mut Shell| {
+        let current = row(shell, first);
+        assert!(current.protected && !current.can_sleep && !current.can_unload);
+        let profile = shell.profile_of_item(first).unwrap();
+        assert!(!manage(shell, profile, &current, ManagedTabAction::Sleep));
+        assert!(!manage(shell, profile, &current, ManagedTabAction::Unload));
+    };
+    assert_protected(&mut shell);
     shell.silence_tab_audio(first);
     shell.handle(Command::Tick);
     assert!(asleep(&engine));
@@ -1033,6 +1328,7 @@ fn hidden_pages_with_sound_capture_or_picture_in_picture_stay_awake() {
         state: capturing,
     }));
     assert!(!asleep(&engine), "capture wakes the page at once");
+    assert_protected(&mut shell);
     shell.handle(Command::Engine(EngineEvent::MediaCaptureChanged {
         id: first,
         navigation,
@@ -1057,6 +1353,7 @@ fn hidden_pages_with_sound_capture_or_picture_in_picture_stay_awake() {
         })),
     }));
     assert!(!asleep(&engine), "picture in picture");
+    assert_protected(&mut shell);
 }
 
 #[test]

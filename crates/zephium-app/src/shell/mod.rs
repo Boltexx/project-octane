@@ -862,6 +862,15 @@ impl Shell {
             Command::TabLifecycle { reply } => {
                 let _ = reply.try_send(self.tab_lifecycle());
             }
+            Command::ManageTab {
+                profile,
+                id,
+                revision,
+                action,
+                reply,
+            } => {
+                let _ = reply.try_send(self.manage_tab(profile, id, revision, action));
+            }
             Command::Close(id) => {
                 let _ = self.operation_close(id);
             }

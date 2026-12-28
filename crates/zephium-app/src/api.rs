@@ -205,9 +205,9 @@ pub struct TabMetadata {
     pub url: Option<String>,
 }
 
-/// One actor-ordered count of web tabs in the focused profile. No page URLs,
-/// titles or private information from other profiles cross this boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Actor-ordered snapshot of web tabs in the focused profile. Private
+/// windows return only the counts, never individual rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabLifecycle {
     pub profile: ProfileId,
     pub resident: u32,
@@ -216,6 +216,28 @@ pub struct TabLifecycle {
     pub unloaded: u32,
     /// A subset of loaded tabs that the shell protects against discard.
     pub protected: u32,
+    pub tabs: Vec<TabLifecycleRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabLifecycleRow {
+    pub id: ItemId,
+    pub revision: u64,
+    pub title: String,
+    pub state: &'static str,
+    pub active: bool,
+    pub protected: bool,
+    pub unresponsive: bool,
+    pub can_sleep: bool,
+    pub can_unload: bool,
+    pub can_close: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedTabAction {
+    Sleep,
+    Unload,
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -439,6 +461,13 @@ pub enum Command {
     },
     TabLifecycle {
         reply: SyncSender<Option<TabLifecycle>>,
+    },
+    ManageTab {
+        profile: ProfileId,
+        id: ItemId,
+        revision: u64,
+        action: ManagedTabAction,
+        reply: SyncSender<bool>,
     },
     Navigate {
         id: ItemId,

@@ -46,7 +46,8 @@ mod pane_geometry;
 mod platform;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
-    bridge_caption_keys, forget_window_caption_offset, set_window_caption_offset,
+    bridge_caption_keys, forget_window_caption_offset, on_first_page_paint,
+    set_window_caption_offset,
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
@@ -1505,6 +1506,27 @@ impl NativeOpenAuthority {
             }
         })
     }
+}
+
+/// One read-only WebView2 process attribution. Only the focused regular
+/// profile can supply a page id, and only for unshared renderer processes.
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+pub struct ProcessAttribution {
+    pub pid: u32,
+    pub role: &'static str,
+    pub tab: Option<ItemId>,
+    pub extension: Option<String>,
+}
+
+/// Invoke on the owning UI thread. A declined or unavailable WebView2 query
+/// drops the sender, so monitoring never delays navigation or shutdown.
+#[cfg(target_os = "windows")]
+pub fn query_process_attribution(
+    profile: ProfileId,
+    send: std::sync::mpsc::Sender<Vec<ProcessAttribution>>,
+) {
+    host::best_effort_with(move |host| host.process_attribution(profile, send));
 }
 
 pub struct WebviewEngine {

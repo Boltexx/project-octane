@@ -896,7 +896,7 @@ impl Handle {
         receiver
     }
 
-    /// Obtain the focused profile's counts without waking or probing a page.
+    /// Obtain the focused profile's snapshot without waking or probing a page.
     pub fn tab_lifecycle(&self) -> Receiver<Option<crate::TabLifecycle>> {
         let (reply, receiver) = sync_channel(1);
         if let Err(
@@ -905,6 +905,32 @@ impl Handle {
             | TryPushError::Closed(command),
         ) = self.queue.try_push(Command::TabLifecycle { reply })
         {
+            finish_unprocessed_command(command, ShutdownOutcome::Unclean);
+        }
+        receiver
+    }
+
+    /// True acknowledges admission only. Unloading still requires the live
+    /// document and the native engine to confirm that it is safe.
+    pub fn manage_tab(
+        &self,
+        profile: ProfileId,
+        id: ItemId,
+        revision: u64,
+        action: crate::ManagedTabAction,
+    ) -> Receiver<bool> {
+        let (reply, receiver) = sync_channel(1);
+        if let Err(
+            TryPushError::Full(command)
+            | TryPushError::Sealed(command)
+            | TryPushError::Closed(command),
+        ) = self.queue.try_push(Command::ManageTab {
+            profile,
+            id,
+            revision,
+            action,
+            reply,
+        }) {
             finish_unprocessed_command(command, ShutdownOutcome::Unclean);
         }
         receiver
@@ -1266,6 +1292,9 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
         }
         Command::TabLifecycle { reply } => {
             let _ = reply.try_send(None);
+        }
+        Command::ManageTab { reply, .. } => {
+            let _ = reply.try_send(false);
         }
         #[cfg(feature = "work-execution")]
         Command::WorkProfileBinding { reply } => {

@@ -659,6 +659,7 @@ impl Shell {
                 }
                 if loading {
                     self.cancel_discard_probe(id);
+                    self.managed_tab_navigating(id);
                     self.crash.presentations.remove(&id);
                 }
                 self.items.set_loading(id, loading);
@@ -700,6 +701,7 @@ impl Shell {
                     crate::diagnostic!("engine: rejected invalid or unknown committed URL event");
                     return;
                 }
+                self.managed_tab_navigating(id);
                 if uncovered {
                     // The view holds a real document again; lay it out before
                     // its presentation is acknowledged.

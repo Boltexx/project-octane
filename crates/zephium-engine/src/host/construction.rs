@@ -1234,6 +1234,7 @@ impl EngineHost {
                 #[cfg(target_os = "windows")]
                 if !permission_presentation.load(Ordering::Acquire)
                     || !crate::platform::imp::permission_window_is_foreground(permission_window)
+                    || !super::dispatch::visible_permission_source(&permission_presentation)
                 {
                     return wry::PermissionResponse::Deny;
                 }

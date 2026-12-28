@@ -1,8 +1,20 @@
 <script lang="ts">
-  import { commands, type BrowserResources } from "$shared/ipc/bindings";
+  import { commands, type BrowserResources, type BrowserProcessUsage } from "$shared/ipc/bindings";
+  import { webext } from "$domain/webext";
+  import { observe } from "$shared/lib/observe";
   import * as m from "$shared/i18n/messages";
   import SettingsGroup from "$shared/ui/SettingsGroup";
   import Button from "$shared/ui/Button";
+  import {
+    cpu,
+    memory,
+    processLabel,
+    rendererTab,
+    stableTabs,
+    totals,
+  } from "../lib/resource-usage";
+  import ResourceTabs from "./ResourceTabs.svelte";
+  import { MemoryGrowth } from "../lib/memory-growth";
 
   let { profile }: { profile: string } = $props();
   let snapshot = $state.raw<BrowserResources | null>(null);
@@ -10,55 +22,87 @@
   let paused = $state(false);
   let visible = $state(!document.hidden);
   let retry = $state(0);
+  let expanded = $state(false);
+  let freshUntil = $state(0);
+  let increase = $state<number | null>(null);
+  let refreshNow = () => {};
   let order = $state<"cpu_percent" | "memory_mib" | "pid">("memory_mib");
-  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-  const cpu = (value: number | null) => (value === null ? "—" : number.format(value) + "%");
-  const memory = (value: number | null) => (value === null ? "—" : number.format(value) + " MiB");
 
   // Reset on a profile change even when updates are paused. No process
   // polling or outstanding timers are kept outside the visible section.
   const current = $derived(snapshot?.profile === profile ? snapshot : null);
+  const usage = $derived(totals(current?.processes ?? []));
   const rows = $derived(
-    [...(current?.processes ?? [])].sort((a, b) =>
-      order === "pid" ? a.pid - b.pid : (b[order] ?? -1) - (a[order] ?? -1) || a.pid - b.pid,
-    ),
+    expanded
+      ? [...(current?.processes ?? [])].sort((a, b) =>
+          order === "pid" ? a.pid - b.pid : (b[order] ?? -1) - (a[order] ?? -1) || a.pid - b.pid,
+        )
+      : [],
   );
-  const memoryTotal = $derived(
-    rows.some((row) => row.memory_mib === null)
-      ? null
-      : rows.reduce((sum, row) => sum + (row.memory_mib ?? 0), 0),
-  );
-  const cpuTotal = $derived(
-    rows.some((row) => row.cpu_percent === null)
-      ? null
-      : Math.min(
-          100,
-          rows.reduce((sum, row) => sum + (row.cpu_percent ?? 0), 0),
-        ),
-  );
+  const tabs = $derived(current?.tabs);
+  const titles = $derived(new Map(tabs?.map((tab) => [tab.id, tab.title])));
+  function detail(row: BrowserProcessUsage) {
+    if (!row.host && row.role === "extension" && row.extension_id) {
+      const id = row.extension_id;
+      const known = webext.named(id);
+      if (known?.profile_id === profile && known.name) return known.name;
+      return id.length > 12 ? id.slice(0, 6) + "…" + id.slice(-4) : id;
+    }
+    const id = rendererTab(row);
+    return id ? titles.get(id) : null;
+  }
 
   $effect(() => {
     const owner = profile;
     void retry;
+    freshUntil = 0;
+    increase = null;
     if (!visible || paused) return;
-    let live = true;
+    const growth = new MemoryGrowth();
+    const lifetime = new AbortController();
+    const signal = lifetime.signal;
+    let reading = false;
+    let refreshAfter = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function read() {
-      let result: BrowserResources | null = null;
-      try {
-        result = await commands.browserResources(owner);
-      } catch {
-        // The native renderer may be restarting. Offer a manual retry.
+      if (signal.aborted) return;
+      if (reading) {
+        refreshAfter = true;
+        return;
       }
-      if (!live || owner !== profile) return;
-      failed = !result || result.profile !== owner;
-      snapshot = failed ? null : result;
-      if (!failed) timer = setTimeout(() => void read(), 2000);
+      reading = true;
+      const request = await observe(commands.browserResources(owner), 5000, signal);
+      if (signal.aborted || owner !== profile) return;
+      reading = false;
+      // Native serializes sampling. A refresh requested mid-read waits for
+      // that sample, then discards it and reads the post-action state.
+      if (refreshAfter) {
+        refreshAfter = false;
+        void read();
+        return;
+      }
+      const result = request.state === "received" ? request.value : null;
+      if (!result || result.profile !== owner) {
+        snapshot = null;
+        failed = true;
+        return;
+      }
+      const previous = snapshot?.profile === owner ? snapshot.tabs : undefined;
+      snapshot = { ...result, tabs: stableTabs(previous, result.tabs) };
+      const observed = performance.now();
+      increase = growth.record(result, observed);
+      freshUntil = observed + 5000;
+      timer = setTimeout(() => void read(), 2000);
     }
+    refreshNow = () => {
+      freshUntil = 0;
+      clearTimeout(timer);
+      void read();
+    };
     failed = false;
     void read();
     return () => {
-      live = false;
+      lifetime.abort();
       clearTimeout(timer);
     };
   });
@@ -77,15 +121,33 @@
       <dl class="totals">
         <div>
           <dt>{m.monitor_memory()}</dt>
-          <dd>{memory(memoryTotal)}</dd>
+          <dd>{memory(usage.memory)}</dd>
         </div>
         <div>
           <dt>CPU</dt>
-          <dd>{cpu(cpuTotal)}</dd>
+          <dd>{cpu(usage.cpu)}</dd>
         </div>
         <div>
           <dt>{m.monitor_processes()}</dt>
-          <dd>{rows.length}</dd>
+          <dd>{current.processes.length}</dd>
+        </div>
+      </dl>
+      <dl class="counts">
+        <div>
+          <dt>{m.monitor_startup()}</dt>
+          <dd>{current.startup_ms === null ? "—" : current.startup_ms + " ms"}</dd>
+        </div>
+        <div>
+          <dt>{m.monitor_pressure()}</dt>
+          <dd data-pressure={current.memory_pressure}>
+            {current.memory_pressure === "normal"
+              ? m.monitor_normal()
+              : current.memory_pressure === "warning"
+                ? m.monitor_warning()
+                : current.memory_pressure === "critical"
+                  ? m.monitor_critical()
+                  : m.monitor_unknown()}
+          </dd>
         </div>
       </dl>
       <dl class="counts">
@@ -107,47 +169,64 @@
         </div>
       </dl>
       {#if current.partial}<p role="status">{m.monitor_partial()}</p>{/if}
-      <details>
+      {#if increase !== null}<p>{m.monitor_growth({ amount: increase })}</p>{/if}
+      {#key profile}
+        <ResourceTabs
+          {profile}
+          tabs={current.tabs}
+          processes={current.processes}
+          freshUntil={visible && !paused ? freshUntil : 0}
+          refresh={() => refreshNow()}
+        />
+      {/key}
+      <details bind:open={expanded}>
         <summary>{m.monitor_rows()}</summary>
-        <div class="table-wrap scrolls">
-          <table aria-label={m.monitor_processes()}>
-            <thead>
-              <tr
-                ><th scope="col">{m.monitor_process()}</th>
-                {#each ["pid", "cpu_percent", "memory_mib"] as field (field)}
-                  <th
-                    scope="col"
-                    aria-sort={order === field
-                      ? order === "pid"
-                        ? "ascending"
-                        : "descending"
-                      : undefined}
-                  >
-                    <button type="button" onclick={() => (order = field as typeof order)}>
-                      {field === "pid"
-                        ? "PID"
-                        : field === "cpu_percent"
-                          ? "CPU"
-                          : m.monitor_memory()}
-                      {#if order === field}<span aria-hidden="true"
-                          >{order === "pid" ? "↑" : "↓"}</span
-                        >{/if}
-                    </button>
-                  </th>
-                {/each}
-              </tr>
-            </thead>
-            <tbody>
-              {#each rows as row (row.pid)}
+        {#if expanded}
+          <div class="table-wrap scrolls">
+            <table aria-label={m.monitor_processes()}>
+              <thead>
                 <tr
-                  ><td>{row.host ? "Octane Browser" : "WebView2"}</td><td>{row.pid}</td><td
-                    >{cpu(row.cpu_percent)}</td
-                  ><td>{memory(row.memory_mib)}</td></tr
-                >
-              {/each}
-            </tbody>
-          </table>
-        </div>
+                  ><th scope="col">{m.monitor_process()}</th>
+                  {#each ["pid", "cpu_percent", "memory_mib"] as field (field)}
+                    <th
+                      scope="col"
+                      aria-sort={order === field
+                        ? order === "pid"
+                          ? "ascending"
+                          : "descending"
+                        : undefined}
+                    >
+                      <button type="button" onclick={() => (order = field as typeof order)}>
+                        {field === "pid"
+                          ? "PID"
+                          : field === "cpu_percent"
+                            ? "CPU"
+                            : m.monitor_memory()}
+                        {#if order === field}<span aria-hidden="true"
+                            >{order === "pid" ? "↑" : "↓"}</span
+                          >{/if}
+                      </button>
+                    </th>
+                  {/each}
+                </tr>
+              </thead>
+              <tbody>
+                {#each rows as row (row.pid)}
+                  {@const secondary = detail(row)}
+                  <tr
+                    ><td
+                      >{processLabel(row)}{#if secondary}<bdi title={row.extension_id ?? secondary}
+                          >{secondary}</bdi
+                        >{/if}</td
+                    ><td>{row.pid}</td><td>{cpu(row.cpu_percent)}</td><td
+                      >{memory(row.memory_mib)}</td
+                    ></tr
+                  >
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
       </details>
       <div class="controls">
         <span>{paused ? m.monitor_paused() : m.monitor_live()}</span>
@@ -208,7 +287,24 @@
 
   .counts > div {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
+  }
+
+  [data-pressure="warning"] {
+    color: var(--color-warning);
+  }
+
+  [data-pressure="critical"] {
+    color: var(--color-danger);
+  }
+
+  td bdi {
+    display: block;
+    max-inline-size: clamp(100px, 28vw, 260px);
+    overflow: hidden;
+    color: var(--color-muted);
+    text-overflow: ellipsis;
   }
 
   .controls {

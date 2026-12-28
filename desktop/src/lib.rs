@@ -511,6 +511,8 @@ impl UiStartupGate {
                 format_args!("could not show initialized main window: {error}"),
             );
         } else {
+            #[cfg(target_os = "windows")]
+            diagnostics::startup::window_shown(self.handover.is_some());
             if let Some(started) = APP_STARTED.get() {
                 diagnostic!(
                     "startup: main document initialized and window shown after {} ms",
@@ -644,6 +646,9 @@ impl UiStartupGate {
                 window.app_handle(),
                 "could not show the browser after onboarding",
             );
+        } else {
+            #[cfg(target_os = "windows")]
+            diagnostics::startup::window_shown(false);
         }
     }
 
@@ -1834,6 +1839,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             site_permission_set,
             blocker_status,
             process_monitor::browser_resources,
+            process_monitor::browser_tab_action,
             blocker_stats,
             blocker_set_enabled,
             blocker_site_change,
@@ -6622,6 +6628,8 @@ fn install_async_runtime() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    diagnostics::startup::begin();
     if cfg!(all(unix, not(target_os = "macos"))) {
         diagnostic!("Octane Browser isn't available on Linux yet.");
         std::process::exit(1);

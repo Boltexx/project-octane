@@ -170,6 +170,7 @@ fn navigation_waits_for_exact_inflight_discard_instead_of_claiming_success() {
         id,
         PendingDiscardProbe::Closing {
             probe: DiscardProbeId(77),
+            requested: None,
             recreate: false,
             deferred_navigation: None,
             reload_on_refusal: false,

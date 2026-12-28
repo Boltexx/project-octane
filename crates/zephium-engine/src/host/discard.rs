@@ -831,6 +831,35 @@ impl EngineHost {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn process_attribution(
+        &self,
+        profile: ProfileId,
+        send: std::sync::mpsc::Sender<Vec<crate::ProcessAttribution>>,
+    ) {
+        use zephium_core::ports::engine::Partition;
+        let Some(environment) = self.environments.get(&profile) else {
+            return;
+        };
+        let mut frames = std::collections::HashMap::new();
+        for (id, view) in &self.views {
+            let Some(Partition::Persistent(owner) | Partition::Default(owner)) =
+                self.partitions.get(id)
+            else {
+                continue;
+            };
+            if *owner == profile {
+                if let Some(frame) = crate::platform::imp::main_frame_id(&view.view) {
+                    frames
+                        .entry(frame)
+                        .and_modify(|known| *known = None)
+                        .or_insert(Some(*id));
+                }
+            }
+        }
+        crate::platform::imp::sample_processes(environment, frames, send);
+    }
+
     /// Asks each profile's environment once which renderer hosts which page,
     /// and reports every asked-for page's share.
     #[cfg(target_os = "windows")]

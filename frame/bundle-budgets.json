@@ -165,8 +165,8 @@
       "css": 4096
     },
     "lazy:features/settings/components/sections/PerformancePage.svelte": {
-      "js": 6729,
-      "css": 1856
+      "js": 26810,
+      "css": 5847
     },
     "lazy:features/settings/components/sections/PrivacyPage.svelte": {
       "js": 47724,

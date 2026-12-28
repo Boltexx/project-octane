@@ -20,6 +20,9 @@ impl Shell {
     pub(super) fn on_page_responsiveness(&mut self, id: ItemId, responding: bool) {
         let shown = self.unresponsive_shown(id);
         if responding {
+            if self.crash.unresponsive.remove(&id) {
+                self.revise_managed_tab(id);
+            }
             self.crash.unresponsive_waits.remove(&id);
             if shown {
                 let _ = self.items.take_page_request(id);
@@ -27,13 +30,20 @@ impl Shell {
             }
             return;
         }
+        if !self.items.tab(id).is_some_and(TabState::has_view) {
+            return;
+        }
+        if self.crash.unresponsive.insert(id) {
+            self.revise_managed_tab(id);
+            self.cancel_discard_probe(id);
+        }
         let in_front = self.windows.focused().and_then(|window| window.active) == Some(id);
         let waiting = self
             .crash
             .unresponsive_waits
             .get(&id)
             .is_some_and(|since| since.elapsed() < UNRESPONSIVE_WAIT);
-        if shown || waiting || !in_front || !self.items.tab(id).is_some_and(TabState::has_view) {
+        if shown || waiting || !in_front {
             return;
         }
         if self.items.set_page_request(id, PageRequest::Unresponsive) {

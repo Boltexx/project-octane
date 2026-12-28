@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2 - Windows Task Manager and startup
+
+- Use Shift+Esc to filter tabs, request sleep or unload, and close an eligible unresponsive background tab after confirmation. The browser rechecks the profile, page and protections before acting.
+- Show Windows memory pressure, startup time, sustained growth in private memory and process roles. Where WebView2 supplies an unambiguous owner, show the tab's renderer costs or identify the extension.
+- Defer background startup pages until selected. Prioritize eligible inactive pages under memory pressure. Check native visibility before granting media access and recognize active media clones during sleep and unload checks.
+- Load the new tab controls, process details and growth checks with the Performance section. Its measured lazy bundle now uses 26,810 bytes of JavaScript and 5,847 bytes of CSS. The startup bundle limits are unchanged.
+
 ## 1.4.1 - Windows profile directory
 
 - Use `%APPDATA%\OctaneBrowserData` for profiles, cookies, notes, extensions and browser diagnostics. On the first launch, Octane renames the previous `app.edenium` directory in place.

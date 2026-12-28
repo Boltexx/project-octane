@@ -76,7 +76,7 @@ mod native_paths;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;
-pub(crate) use page_memory::{main_frame_id, sample_renderers};
+pub(crate) use page_memory::{main_frame_id, sample_processes, sample_renderers};
 #[cfg(feature = "agentic-browser")]
 #[allow(dead_code)]
 mod semantic_screenshot;
@@ -106,6 +106,7 @@ pub(crate) use content_filter::{
     prepare as prepare_content_policy, same_policy as same_content_policy,
     ContentPolicyRegistration, NativeContentPolicy,
 };
+pub use paint::on_first_page_paint;
 pub(crate) use paint::PaintCover;
 pub use stage::Stage;
 #[cfg(feature = "agentic-browser")]

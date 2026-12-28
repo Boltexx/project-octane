@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use webview2_com::ExecuteScriptCompletedHandler;
@@ -15,6 +16,16 @@ use zephium_core::ids::ItemId;
 use super::{schedule_browser_timeout, ContentPolicyTimeout, Stage};
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+static FIRST_PAINT_CALLBACK: OnceLock<fn()> = OnceLock::new();
+static FIRST_PAINT: Once = Once::new();
+
+/// Observe the first positive HTTP(S) paint hint from a visible browser
+/// pane. This reuses the bounded handoff probe, never the timeout or a
+/// privileged chrome paint. The callback receives no page data.
+pub fn on_first_page_paint(callback: fn()) {
+    let _ = FIRST_PAINT_CALLBACK.set(callback);
+}
+
 // Long enough for most sites' first paint after commit: lifting sooner shows
 // the engine's empty white page, which reads as a flash.
 const MAX_COVER_TIME: Duration = Duration::from_millis(1200);
@@ -115,21 +126,35 @@ fn ask(state: &Rc<State>) {
     let answered = Rc::downgrade(state);
     let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
         if let Some(state) = answered.upgrade() {
-            if result.is_ok() && value == "true" {
+            if result.is_ok() && matches!(value.as_str(), "true" | "1") {
                 state.painted.set(Some(SETTLE_POLLS));
+                if value == "1"
+                    && !state.finished.get()
+                    && !FIRST_PAINT.is_completed()
+                    && state
+                        .stages
+                        .iter()
+                        .any(|stage| stage.wants_visible(state.id))
+                {
+                    if let Some(callback) = FIRST_PAINT_CALLBACK.get() {
+                        FIRST_PAINT.call_once(*callback);
+                    }
+                }
             }
             schedule_poll(&state);
         }
         Ok(())
     }));
-    // SAFETY: a fixed expression on the live controller's STA; it reads one
-    // performance entry and touches no DOM.
-    let sent = unsafe {
-        state.core.ExecuteScript(
-            windows_core::w!("performance.getEntriesByName('first-contentful-paint').length > 0"),
-            &callback,
-        )
+    // Both positive answers lift the cover. Only the startup probe marks
+    // ordinary web pages with 1, so a blank or extension page cannot count.
+    let probe = if !FIRST_PAINT.is_completed() && FIRST_PAINT_CALLBACK.get().is_some() {
+        windows_core::w!("performance.getEntriesByName('first-contentful-paint').length > 0 && ((location.protocol === 'https:' || location.protocol === 'http:') ? 1 : true)")
+    } else {
+        windows_core::w!("performance.getEntriesByName('first-contentful-paint').length > 0")
     };
+    // SAFETY: a fixed expression on the live controller's STA. No page data
+    // is passed into the expression or returned to the observer.
+    let sent = unsafe { state.core.ExecuteScript(probe, &callback) };
     if sent.is_err() {
         state.finish();
     }

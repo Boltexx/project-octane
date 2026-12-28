@@ -85,10 +85,10 @@ pub use actor::{spawn_agentic, spawn_agentic_suspended, AgenticSpawnFailure};
 pub use api::AgentLifecycle;
 pub use api::{
     BrowserPage, ChromePresentation, ChromePresentationCallback, ChromePresentationDispatch,
-    Command, ContentPolicyStatusQueryOutcome, EmitFn, PagePermissionPromptDecision,
-    PageRequestDecision, PresentationChrome, SharedBlocker, SharedChrome, SharedEngine,
-    SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback, ShutdownOutcome, TabLifecycle,
-    TabMetadata, WorkPaneTarget,
+    Command, ContentPolicyStatusQueryOutcome, EmitFn, ManagedTabAction,
+    PagePermissionPromptDecision, PageRequestDecision, PresentationChrome, SharedBlocker,
+    SharedChrome, SharedEngine, SharedStore, ShellTerminalFailure, ShellTerminalFailureCallback,
+    ShutdownOutcome, TabLifecycle, TabLifecycleRow, TabMetadata, WorkPaneTarget,
 };
 pub use lookup::{NoteMatch, TaskMatch};
 pub use onboarding::{finish_onboarding, onboarding_due};

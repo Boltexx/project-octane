@@ -191,6 +191,16 @@ struct State {
 }
 
 impl State {
+    fn prompt_visible(&self, id: ItemId, applied: AppliedPlacement) -> bool {
+        !self.hidden
+            && self.visible.contains(&id)
+            && self.ready.contains(&id)
+            && self.tree.as_ref().is_some_and(|tree| tree.contains(id))
+            && !self.visibility_uncertain.contains(&id)
+            && applied.window_visible == Some(true)
+            && applied.controller_visible == Some(true)
+    }
+
     fn invalidate_visible(&mut self) {
         self.dirty.extend(self.visible.iter().copied());
     }
@@ -600,6 +610,19 @@ impl Stage {
         self.state
             .try_borrow()
             .map_or(true, |state| state.visible.contains(&id))
+    }
+
+    /// An acknowledged URL alone remains valid when a tab moves into the
+    /// background. A native prompt also requires this exact live controller
+    /// to be on screen. Uncertain layout fails closed, unlike wants_visible.
+    pub(crate) fn permits_prompt(&self, id: ItemId, permit: &Arc<AtomicBool>) -> bool {
+        self.state.try_borrow().is_ok_and(|state| {
+            state.views.get(&id).is_some_and(|view| {
+                Arc::ptr_eq(&view.presentation_permit, permit)
+                    && view.generation.load(Ordering::Acquire)
+                    && state.prompt_visible(id, view.applied.get())
+            })
+        })
     }
 
     /// A coalesced layout may run before a later-queued controller creation.
@@ -2356,6 +2379,52 @@ mod tests {
         drop(layout);
         stage.state.borrow_mut().visible.clear();
         assert!(!stage.wants_visible(visible));
+    }
+
+    #[test]
+    fn native_prompts_require_a_visible_ready_pane_and_settled_controller() {
+        use super::{Arc, AtomicBool, ItemId, Pane, Stage, HWND};
+        let stage = Stage::new(HWND::default(), 8.0, |_, _| {});
+        let id = ItemId::generate();
+        let shown = AppliedPlacement {
+            window_visible: Some(true),
+            controller_visible: Some(true),
+            ..Default::default()
+        };
+        let permit = Arc::new(AtomicBool::new(true));
+        let mut state = stage.state.borrow_mut();
+        state.hidden = false;
+        state.tree = Some(Pane::Leaf(id));
+        state.visible.insert(id);
+        assert!(!state.prompt_visible(id, shown));
+        state.ready.insert(id);
+        assert!(state.prompt_visible(id, shown));
+        assert!(!stage.permits_prompt(id, &permit)); // re-entrant layout
+        assert!(!state.prompt_visible(
+            id,
+            AppliedPlacement {
+                controller_visible: None,
+                ..shown
+            }
+        ));
+        assert!(!state.prompt_visible(
+            id,
+            AppliedPlacement {
+                window_visible: Some(false),
+                ..shown
+            }
+        ));
+        state.visibility_uncertain.insert(id);
+        assert!(!state.prompt_visible(id, shown));
+        state.visibility_uncertain.clear();
+        state.hidden = true;
+        assert!(!state.prompt_visible(id, shown));
+        state.hidden = false;
+        state.visible.clear();
+        assert!(!state.prompt_visible(id, shown));
+        state.visible.insert(id);
+        drop(state);
+        assert!(!stage.permits_prompt(id, &permit)); // detached controller
     }
 
     #[test]
