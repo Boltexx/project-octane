@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0 - Windows integration and signed releases
+
+- Offer Octane in Windows Default apps for HTTP, HTTPS, HTML and PDF. Windows keeps the final choice with the user.
+- Preview a local HTML or PDF file in a separate, temporary WebView2 window. Scripts, popups and network resources are disabled.
+- Check for Windows x64 releases in Settings > About or on the automatic schedule. Verify the signed release information and installer with the Octane public key. Ask before closing the browser and installing.
+- Preserve the profile directory and retry interrupted updates. Add a local recovery kit for the previous 1.4.2 installation.
+- Exercise sleep, memory sampling and restoration across two isolated WebView2 profiles.
+
 ## 1.4.2 - Windows Task Manager and startup
 
 - Use Shift+Esc to filter tabs, request sleep or unload, and close an eligible unresponsive background tab after confirmation. The browser rechecks the profile, page and protections before acting.

@@ -3,7 +3,7 @@ import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import type { RuntimeStatus, UpdateStatus } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { IS_MAC } from "$shared/platform";
+import { IS_MAC, IS_WINDOWS } from "$shared/platform";
 import { runtime } from "$domain/runtime";
 import { updates } from "$domain/updates";
 import { updateNotices } from "..";
@@ -159,16 +159,22 @@ test("internal review notices never reach the sidebar", async () => {
   expect(screen.container.querySelector(".update-stack")).toBeNull();
 });
 
-test("a waiting update is one pill that relaunches, then shows it is under way", async () => {
+test("a waiting Windows update opens About before installation", async () => {
   await start({ state: "ready", version: "1.0.2" }, { "notice.seen-version": "1.0.1" });
   const screen = await render(UpdateCards);
-  const pill = screen.getByRole("button", { name: "Relaunch to update" });
+  const pill = screen.getByRole("button", {
+    name: IS_WINDOWS ? "Review update" : "Relaunch to update",
+  });
   await expect.element(pill).toBeVisible();
   expect(screen.getByRole("button", { name: "Dismiss" }).query()).toBeNull();
 
   native.status = { state: "installing" };
   await pill.click();
-  expect(native.relaunch).toHaveBeenCalledOnce();
+  if (IS_WINDOWS) {
+    expect(native.runCommand).toHaveBeenCalledWith("settings.about");
+    expect(native.relaunch).not.toHaveBeenCalled();
+    await updates.refresh();
+  } else expect(native.relaunch).toHaveBeenCalledOnce();
   const pending = screen.getByRole("button", { name: "Updating…" });
   await expect.element(pending).toBeDisabled();
   await expect.element(pending).toHaveAttribute("aria-busy", "true");
@@ -184,7 +190,7 @@ test("a development build shows nothing at all", async () => {
   expect(rail.container.querySelector(".update-plate")).toBeNull();
 });
 
-test("the rail's one glyph relaunches an update, or hands a notice to About", async () => {
+test("the rail opens About for a notice or a pending Windows update", async () => {
   await start({ state: "upToDate" }, { "notice.seen-version": "1.0.0" });
   const onabout = vi.fn();
   const screen = await render(UpdateGlyph, { props: { onabout } });
@@ -197,8 +203,13 @@ test("the rail's one glyph relaunches an update, or hands a notice to About", as
 
   native.status = { state: "ready", version: "1.0.2" };
   await updates.refresh();
-  await screen.getByRole("button", { name: "Relaunch to update" }).click();
-  expect(native.relaunch).toHaveBeenCalledOnce();
+  await screen
+    .getByRole("button", { name: IS_WINDOWS ? "Review update" : "Relaunch to update" })
+    .click();
+  if (IS_WINDOWS) {
+    expect(native.runCommand).toHaveBeenCalledWith("settings.about");
+    expect(native.relaunch).not.toHaveBeenCalled();
+  } else expect(native.relaunch).toHaveBeenCalledOnce();
   expect(onabout).toHaveBeenCalledOnce();
 });
 

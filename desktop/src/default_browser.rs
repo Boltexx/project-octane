@@ -29,7 +29,7 @@ fn status() -> DefaultBrowserStatus {
     #[cfg(target_os = "windows")]
     return DefaultBrowserStatus {
         is_default: windows::is_default(),
-        can_request: true,
+        can_request: windows::can_request(),
     };
     #[cfg(target_os = "linux")]
     return DefaultBrowserStatus {
@@ -88,12 +88,7 @@ pub(crate) async fn default_browser_request(caller: WebviewWindow) -> Option<Def
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            if windows::register() {
-                windows::open_settings();
-            }
-        })
-        .await;
+        let _ = tauri::async_runtime::spawn_blocking(windows::open_settings).await;
     }
     #[cfg(target_os = "linux")]
     {

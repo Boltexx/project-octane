@@ -53,7 +53,6 @@ creation from the fallback Rust entry point. The timing lines omit URLs.
 4. Repeat with 10, 30 and 100 tabs. Record browser startup and private memory
    separately from tab-strip timings. Use the same Windows account, WebView2
    version, extensions, page set and power mode in each comparison.
-
 5. Confirm that sleeping, unloading and closing require a current eligible
    tab. Switch profile or navigate during confirmation and check that the
    action is canceled. Try a cloned microphone track with its original
@@ -107,6 +106,23 @@ profile with a different VPN location and verify each exit location again
 after switching. Avoid recording credentials, vault data or IP addresses.
 Repeat at steady load for up to an hour when checking memory growth.
 
+## Dual-profile WebView2 test
+
+The opt-in test uses two disposable user data directories and a common
+synthetic origin. It checks per-profile storage, cookies, an unsaved draft,
+the controller's suspension state during memory sampling and successful
+resume. It requires an installed WebView2 Runtime.
+
+```powershell
+$env:OCTANE_TEST_SLEEP_CYCLES = '512'
+cargo test --locked -p zephium-engine --lib -- --ignored --exact host::browser_windows_qualification::native_isolated_profiles_keep_state_across_sleep_cycles --nocapture --test-threads=1
+```
+
+A local run completed 1,024 resumptions across the two profiles in 89.6
+seconds. Their renderers together held 41.01 MiB at the first reading and
+42.52 MiB at the last. The test only measures the two synthetic renderers.
+It does not cover full-browser usage, 4K playback or live VPN sessions.
+
 ## Measured tab-strip cost
 
 The Chromium component test sends 200 consecutive title changes to the last
@@ -132,7 +148,7 @@ Use a Windows x64 development machine with locked project dependencies, the
 WiX assembly through `-WixDll`. Run from the repository root in PowerShell.
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.4.2'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.6.0'
 pnpm -C desktop exec tauri build --features custom-protocol --no-bundle --no-sign
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
 .\desktop\windows\build-installer.ps1
@@ -140,8 +156,9 @@ if ($LASTEXITCODE) { throw 'Tauri build failed' }
 
 The script verifies the x64 executable and release version, then checks the
 per-user scope, upgrade identity, Start shortcut and SHA-256 of all six
-embedded files. It refuses to overwrite an existing MSI. The local package is
-unsigned and expects the Windows WebView2 Runtime to be present.
+embedded files. It refuses to overwrite an existing MSI. The MSI expects the Windows WebView2 Runtime to be present. The separate
+[release signatures](octane-windows-releases.md) verify updates in Octane.
+The MSI itself does not carry an Authenticode certificate.
 
 For an installation test, use a separate Windows test account with WebView2.
 Close Octane, install the MSI and open Octane Browser from Start. Verify that

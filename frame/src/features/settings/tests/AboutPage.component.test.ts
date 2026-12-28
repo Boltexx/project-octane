@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import type { UpdateStatus } from "$shared/ipc/bindings";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import { IS_MAC } from "$shared/platform";
+import { IS_MAC, IS_WINDOWS } from "$shared/platform";
 import { preferences } from "$domain/preferences";
 import { runtime } from "$domain/runtime";
 import { updates } from "$domain/updates";
@@ -13,6 +13,7 @@ import AboutPage from "../components/sections/AboutPage.svelte";
 const REPORT = vi.hoisted(() => "Zephium diagnostics\nApp: Zephium 1.0.1\nLog: 2 lines");
 
 const native = vi.hoisted(() => ({
+  private: false,
   status: { state: "upToDate" } as UpdateStatus,
   check: vi.fn(async (): Promise<UpdateStatus> => ({ state: "ready", version: "1.0.2" })),
   relaunch: vi.fn(async () => true),
@@ -20,6 +21,10 @@ const native = vi.hoisted(() => ({
   softwareUpdate: vi.fn(async () => true),
   report: vi.fn(async (): Promise<string | null> => REPORT),
   logs: vi.fn(async () => true),
+}));
+
+vi.mock("$domain/tabs", () => ({
+  tabs: { profile: () => ({ kind: native.private ? "incognito" : "default" }) },
 }));
 
 vi.mock("$shared/ipc/bindings", async () => {
@@ -49,6 +54,7 @@ vi.mock("$domain/preferences", () => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  native.private = false;
   await runtime.init();
 });
 afterEach(() => {
@@ -64,10 +70,27 @@ test("updates are checked, downloaded and relaunched from About", async () => {
 
   await screen.getByRole("button", { name: "Check now" }).click();
   expect(native.check).toHaveBeenCalledOnce();
-  await expect.element(screen.getByText("Version 1.0.2 is ready")).toBeVisible();
-
-  native.status = { state: "installing" };
-  await screen.getByRole("button", { name: "Relaunch to update" }).click();
+  await expect
+    .element(
+      screen.getByText(
+        IS_WINDOWS ? "Version 1.0.2 is downloaded and verified." : "Version 1.0.2 is ready",
+      ),
+    )
+    .toBeVisible();
+  expect(native.relaunch).not.toHaveBeenCalled();
+  if (IS_WINDOWS) {
+    const install = screen.getByRole("button", { name: "Install update" });
+    await install.click();
+    const dialog = screen.getByRole("dialog", { name: "Install Octane Browser 1.0.2?" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(native.relaunch).not.toHaveBeenCalled();
+    await install.click();
+    native.status = { state: "installing" };
+    await dialog.getByRole("button", { name: "Install and close Octane" }).click();
+  } else {
+    native.status = { state: "installing" };
+    await screen.getByRole("button", { name: "Relaunch to update" }).click();
+  }
   expect(native.relaunch).toHaveBeenCalledOnce();
   await expect.element(screen.getByText("Updating…")).toBeVisible();
 
@@ -77,19 +100,41 @@ test("updates are checked, downloaded and relaunched from About", async () => {
   expect(screen.getByRole("button", { name: "Release Notes" }).query()).toBeNull();
 });
 
+test.runIf(IS_WINDOWS)("a newer installer requires its own confirmation", async () => {
+  native.status = { state: "ready", version: "1.6.1" };
+  const screen = await render(AboutPage);
+  await screen.getByRole("button", { name: "Install update" }).click();
+  await expect.element(screen.getByRole("dialog")).toBeVisible();
+  native.status = { state: "ready", version: "1.6.2" };
+  await updates.refresh();
+  await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
+  expect(native.relaunch).not.toHaveBeenCalled();
+});
+
 test("a failed check says so and can be tried again", async () => {
   native.status = { state: "idle" };
   native.check.mockResolvedValueOnce({ state: "failed" });
   const screen = await render(AboutPage);
   await screen.getByRole("button", { name: "Check now" }).click();
-  await expect.element(screen.getByText("Couldn't complete the update. Try again.")).toBeVisible();
+  await expect
+    .element(screen.getByText(IS_WINDOWS ? /Could not check or verify/u : /complete the update/u))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("switch", { name: "Check for updates automatically" }))
+    .toBeEnabled();
   await expect.element(screen.getByRole("button", { name: "Check now" })).toBeEnabled();
 });
 
 test("a development build only says that updates are off", async () => {
   native.status = { state: "unavailable" };
   const screen = await render(AboutPage);
-  await expect.element(screen.getByText("Automatic updates are unavailable")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(
+        IS_WINDOWS ? /This build cannot update/u : "Automatic updates are unavailable",
+      ),
+    )
+    .toBeVisible();
   expect(screen.getByRole("button", { name: "Check now" }).query()).toBeNull();
   expect(
     screen.getByRole("switch", { name: "Check for updates automatically" }).query(),
@@ -141,19 +186,46 @@ test("a postponed update remains ready with its failure explained", async () => 
   };
   const screen = await render(AboutPage);
   await expect.element(screen.getByText(native.status.retry_reason!)).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Relaunch to update" })).toBeEnabled();
+  await expect
+    .element(
+      screen.getByRole("button", { name: IS_WINDOWS ? "Install update" : "Relaunch to update" }),
+    )
+    .toBeEnabled();
 });
 
-test("the upstream source is identified as such and opens in a tab", async () => {
+test("Octane's GitHub project opens in a tab", async () => {
   native.status = { state: "upToDate" };
   const screen = await render(AboutPage);
-  const links = screen.getByRole("navigation", { name: "Zephium upstream project" });
-  await links.getByRole("link", { name: "Zephium (upstream source)" }).click();
+  const links = screen.getByRole("navigation", { name: "Octane Browser on GitHub" });
+  await links.getByRole("link", { name: "GitHub" }).click();
   expect(native.openUrl).toHaveBeenLastCalledWith(
-    "https://github.com/zephium-browser/Zephium",
+    "https://github.com/Boltexx/project-octane",
     true,
   );
   expect(links.getByRole("link", { name: "Discord" }).query()).toBeNull();
+});
+
+test("a private window exposes no update controls", async () => {
+  native.private = true;
+  native.status = { state: "ready", version: "2.0.0" };
+  const screen = await render(AboutPage);
+  await expect.element(screen.getByText(/Return to a regular window/u)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Install update" }).query()).toBeNull();
+  expect(
+    screen.getByRole("switch", { name: "Check for updates automatically" }).query(),
+  ).toBeNull();
+  expect(native.relaunch).not.toHaveBeenCalled();
+});
+
+test("offline mode keeps the manual check disabled until connectivity returns", async () => {
+  native.status = { state: "idle" };
+  const screen = await render(AboutPage);
+  window.dispatchEvent(new Event("offline"));
+  const check = screen.getByRole("button", { name: "Check now" });
+  await expect.element(check).toBeDisabled();
+  window.dispatchEvent(new Event("online"));
+  await expect.element(check).toBeEnabled();
+  expect(native.check).not.toHaveBeenCalled();
 });
 
 /** What the clipboard does: the item's text is awaited, and a failure there rejects the write. */

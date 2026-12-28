@@ -1,4 +1,4 @@
-//! Updates from GitHub Releases, signed with Zephium's updater key.
+//! Updates from GitHub Releases, signed with Octane's pinned release key.
 //!
 //! A check downloads a newer release in the background and parks it on disk.
 //! It installs when the person relaunches, or on macOS when they quit, always
@@ -7,6 +7,8 @@
 use super::*;
 
 mod artifact;
+#[cfg(target_os = "windows")]
+mod channel;
 #[cfg(any(target_os = "windows", test))]
 mod recovery;
 
@@ -36,6 +38,9 @@ pub(crate) enum UpdateStatus {
 }
 
 struct Parked {
+    #[cfg(target_os = "windows")]
+    update: channel::Release,
+    #[cfg(not(target_os = "windows"))]
     update: tauri_plugin_updater::Update,
     artifact: Artifact,
 }
@@ -54,9 +59,27 @@ static RELAUNCH_AFTER_EXIT: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static INSTALL_AFTER_EXIT: Mutex<Option<(Parked, std::path::PathBuf)>> = Mutex::new(None);
 
-// Do not download or install Zephium releases from the Octane Browser fork. Enable
-// this only after Octane Browser has its own signed release channel and key.
-const SUPPORTED: bool = false;
+/// Only an installed production copy may offer an in-place MSI upgrade.
+fn supported() -> bool {
+    #[cfg(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        feature = "custom-protocol",
+        not(debug_assertions),
+        not(test)
+    ))]
+    {
+        crate::default_browser::windows::can_request()
+    }
+    #[cfg(not(all(
+        target_os = "windows",
+        target_arch = "x86_64",
+        feature = "custom-protocol",
+        not(debug_assertions),
+        not(test)
+    )))]
+    false
+}
 /// The release's highlights, kept from its download for the first launch of it.
 const HIGHLIGHTS: &str = "updates.highlights";
 const MAX_HIGHLIGHTS: usize = 5;
@@ -68,7 +91,7 @@ const NATIVE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 impl Updates {
     fn status(&self) -> UpdateStatus {
-        if !SUPPORTED {
+        if !supported() {
             return UpdateStatus::Unavailable;
         }
         lock(&self.status).clone().unwrap_or(UpdateStatus::Idle)
@@ -128,7 +151,7 @@ pub(crate) async fn update_check(
 
 async fn run_check(app: &tauri::AppHandle) -> UpdateStatus {
     let updates = app.state::<Updates>();
-    if let Err(status) = updates.begin_check(SUPPORTED) {
+    if let Err(status) = updates.begin_check(supported()) {
         return status;
     }
     let next = match check_and_download(app, &updates).await {
@@ -145,9 +168,11 @@ async fn run_check(app: &tauri::AppHandle) -> UpdateStatus {
 /// Checks on native's own schedule, unless the person turned automatic
 /// checks off, and tells the window what changed.
 pub(crate) fn schedule_native_checks(app: &tauri::AppHandle) {
-    if !SUPPORTED {
+    if !supported() {
         return;
     }
+    #[cfg(target_os = "windows")]
+    retry_if_allowed(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(NATIVE_FIRST_CHECK).await;
@@ -271,35 +296,43 @@ async fn check_and_download(
     app: &tauri::AppHandle,
     updates: &Updates,
 ) -> Result<UpdateStatus, String> {
-    use tauri_plugin_updater::UpdaterExt;
-
-    // Without these a stalled connection would hold the status at Checking or
-    // Downloading for the rest of the session and block every later check.
-    let updater = app
-        .updater_builder()
-        .timeout(Duration::from_secs(30))
-        .configure_client(|client| {
-            client
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::limited(5))
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(60))
-        })
-        .build()
-        .map_err(|error| error.to_string())?;
-    let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
-        return Ok(UpdateStatus::UpToDate);
+    #[cfg(target_os = "windows")]
+    let (update, key) = {
+        let Some(release) = channel::check(&app.package_info().version.to_string()).await? else {
+            return Ok(UpdateStatus::UpToDate);
+        };
+        (release, channel::key())
+    };
+    #[cfg(not(target_os = "windows"))]
+    let (update, key) = {
+        use tauri_plugin_updater::UpdaterExt;
+        let updater = app
+            .updater_builder()
+            .timeout(Duration::from_secs(30))
+            .configure_client(|client| {
+                client
+                    .https_only(true)
+                    .redirect(reqwest::redirect::Policy::limited(5))
+                    .connect_timeout(Duration::from_secs(15))
+                    .read_timeout(Duration::from_secs(60))
+            })
+            .build()
+            .map_err(|error| error.to_string())?;
+        let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
+            return Ok(UpdateStatus::UpToDate);
+        };
+        let key = app
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .and_then(|config| config.get("pubkey"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or("update verification key is unavailable")?
+            .to_owned();
+        (update, key)
     };
     updates.set(UpdateStatus::Downloading);
-    let key = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|config| config.get("pubkey"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or("update verification key is unavailable")?
-        .to_owned();
     // Retained metadata is not authority. Only reuse bytes after a fresh HTTPS
     // release check returned the exact same version, target, URL and signature.
     #[cfg(target_os = "windows")]
@@ -326,6 +359,8 @@ async fn check_and_download(
         Some(artifact) => artifact,
         None => artifact::download(&update.download_url, key, update.signature.clone()).await?,
     };
+    #[cfg(target_os = "windows")]
+    update.validate(&artifact)?;
     let version = update.version.clone();
     remember_highlights(&version, update.body.as_deref());
     *lock(&updates.parked) = Some(Parked { update, artifact });
@@ -343,7 +378,7 @@ pub(crate) fn update_relaunch(caller: WebviewWindow, app: tauri::AppHandle) -> b
         return false;
     }
     let updates = app.state::<Updates>();
-    if shutdown_started(&app) || resource_close::is_closing() {
+    if !supported() || shutdown_started(&app) || resource_close::is_closing() {
         return false;
     }
     let version = {
@@ -436,7 +471,7 @@ impl From<tauri_plugin_updater::Error> for InstallError {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn restore(app: &tauri::AppHandle, directory: &std::path::Path) {
-    if !SUPPORTED {
+    if !supported() {
         return;
     }
     let path = directory.join("pending-update");
@@ -444,12 +479,29 @@ pub(crate) fn restore(app: &tauri::AppHandle, directory: &std::path::Path) {
     if !path.exists() {
         return;
     }
-    // The installer replaced this build and exited before Zephium could clean
+    // The installer replaced this build and exited before Octane could clean
     // up; running the retained version means the update finished.
     if recovery::retained_version(&path)
         .is_some_and(|version| version == app.package_info().version.to_string())
     {
+        channel::cleanup_installer(&path, &app.package_info().version.to_string());
         let _ = std::fs::remove_file(&path);
+        return;
+    }
+    // Recovery must respect the automatic-check preference. The scheduler
+    // starts once the store is ready. Manual checks use the same path.
+}
+
+#[cfg(target_os = "windows")]
+fn retry_if_allowed(app: &tauri::AppHandle) {
+    let Some(path) = lock(&app.state::<Updates>().recovery_path).clone() else {
+        return;
+    };
+    if !path.exists()
+        || APP_STORE
+            .get()
+            .is_none_or(|store| store.app_setting("updates.auto-check").as_deref() == Some("false"))
+    {
         return;
     }
     app.state::<Updates>().set(UpdateStatus::Checking);
@@ -486,7 +538,7 @@ fn stage(mut parked: Parked, _app: &tauri::AppHandle) -> Result<(), InstallError
 }
 
 /// The Windows installer replaces the running executable, so it starts only
-/// after Zephium has shut down completely.
+/// after Octane has shut down completely.
 #[cfg(target_os = "windows")]
 fn stage(mut parked: Parked, app: &tauri::AppHandle) -> Result<(), InstallError> {
     let path = lock(&app.state::<Updates>().recovery_path)
@@ -555,7 +607,7 @@ fn install_on_quit(app: &tauri::AppHandle) {
 /// installer takes over and this process exits; it relaunches Octane Browser itself.
 #[cfg(target_os = "windows")]
 pub(crate) fn finish_after_exit(clean: bool) {
-    let Some((mut parked, _path)) = lock(&INSTALL_AFTER_EXIT).take() else {
+    let Some((mut parked, path)) = lock(&INSTALL_AFTER_EXIT).take() else {
         return;
     };
     if !clean {
@@ -566,10 +618,8 @@ pub(crate) fn finish_after_exit(clean: bool) {
         return;
     }
     let result = parked.artifact.verified_bytes().and_then(|bytes| {
-        parked
-            .update
-            .install(bytes)
-            .map_err(|error| error.to_string())
+        parked.update.validate(&parked.artifact)?;
+        parked.update.launch(&bytes, &path)
     });
     if let Err(error) = result {
         write_diagnostic(format_args!("updates: install failed: {error}"));
@@ -661,11 +711,11 @@ mod tests {
     }
 
     #[test]
-    fn updates_stay_unavailable_until_edenium_has_its_own_release_channel() {
+    fn development_and_test_copies_never_offer_in_place_upgrades() {
         let updates = Updates::default();
         assert_eq!(updates.status(), UpdateStatus::Unavailable);
         assert_eq!(
-            updates.begin_check(SUPPORTED),
+            updates.begin_check(supported()),
             Err(UpdateStatus::Unavailable)
         );
     }

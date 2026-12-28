@@ -1,10 +1,12 @@
-//! Links other applications hand to Zephium: a clicked link once Zephium is
-//! the default browser, or addresses on the command line of a launch. Core
-//! admits every address before the shell sees it.
+//! Handle desktop launches. Only web addresses reach the browser's shell.
+//! A Windows file association takes a separate, local-only preview path.
 
 use super::*;
 use std::sync::Mutex;
 use zephium_core::navigation::{external_target, MAX_EXTERNAL_TARGETS};
+
+#[cfg(target_os = "windows")]
+mod document;
 
 /// Hand-offs that arrive before the shell exists. macOS delivers a link that
 /// launched the app through the run loop, which can precede setup.
@@ -18,6 +20,26 @@ pub(crate) fn hand_off(
     arguments: impl IntoIterator<Item = String>,
     forward: bool,
 ) {
+    #[cfg(target_os = "windows")]
+    let arguments = {
+        let args: Vec<_> = arguments
+            .into_iter()
+            .take(MAX_EXTERNAL_TARGETS + 1)
+            .collect();
+        match args.first().map(String::as_str) {
+            Some("--open-document") => {
+                if let [_, path] = args.as_slice() {
+                    if !shutdown_started(app) {
+                        document::open(app, path.clone());
+                    }
+                }
+                return;
+            }
+            Some("--open-url") if args.len() == 2 => vec![args[1].clone()],
+            Some("--open-url") => return,
+            _ => args,
+        }
+    };
     let urls: Vec<String> = arguments
         .into_iter()
         .filter_map(|argument| external_target(&argument))
@@ -48,9 +70,12 @@ pub(crate) fn adopt(app: &tauri::AppHandle) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
+    hand_off(app, waiting, false);
     hand_off(
         app,
-        waiting.into_iter().chain(std::env::args().skip(1)),
+        std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.into_string().unwrap_or_default()),
         false,
     );
 }

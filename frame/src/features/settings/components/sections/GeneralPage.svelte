@@ -48,14 +48,17 @@
           ? m.general_default_unavailable()
           : defaultBrowser.pending()
             ? m.general_default_asking()
-            : m.general_default_body()}
+            : IS_WINDOWS
+              ? m.general_default_windows_body()
+              : m.general_default_body()}
       </p>
     {/if}
   </div>
   {#if status && !status.is_default && status.can_request}<Button
       variant="primary"
       disabled={defaultBrowser.pending()}
-      onclick={() => void defaultBrowser.request()}>{m.general_default_action()}</Button
+      onclick={() => void defaultBrowser.request()}
+      >{IS_WINDOWS ? m.general_default_windows_action() : m.general_default_action()}</Button
     >{/if}
 </div>
 <SettingsGroup title={m.general_startup_title()}

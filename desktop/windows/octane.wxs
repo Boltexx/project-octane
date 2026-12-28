@@ -10,6 +10,13 @@
     <Binary Id="OctaneIcon" SourceFile="$(var.Release)\octane-browser-s2.ico" />
     <Property Id="ARPPRODUCTICON" Value="Octane.ico" />
     <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="OCTANEUPDATE" Secure="yes" />
+    <CustomAction Id="RestartOctaneUpdate" FileRef="OctaneExe" ExeCommand="" Execute="immediate"
+                  Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="RestartOctaneUpdate" After="InstallFinalize"
+              Condition='OCTANEUPDATE = "1" AND WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE AND NOT MsiRunningElevated' />
+    </InstallExecuteSequence>
 
     <!-- Keep the app and its shortcuts in user scope. The profile tree is
          exclusively owned by the browser and never a component of this MSI. -->
@@ -27,6 +34,44 @@
               <ShortcutProperty Key="System.AppUserModel.ID" Value="ProjectOctane.Browser" />
             </Shortcut>
             <RemoveFolder Id="RemoveApp" Directory="INSTALLDIR" On="uninstall" />
+          </Component>
+          <!-- Offer handlers to Settings. Never write the user's choice or
+               the default values of a shared extension / protocol key. -->
+          <Component Id="BrowserRegistration" Guid="037618AC-EAF8-402A-8B57-ADAA44E1CDD5">
+            <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="Octane Browser"
+                           Type="string" Value="Software\Clients\StartMenuInternet\Octane Browser\Capabilities" KeyPath="yes" />
+            <RegistryKey Root="HKCU" Key="Software\Clients\StartMenuInternet\Octane Browser">
+              <RegistryValue Type="string" Value="Octane Browser" />
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OctaneExe]&quot;,0" />
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OctaneExe]&quot;" />
+              <RegistryKey Key="Capabilities">
+                <RegistryValue Name="ApplicationName" Type="string" Value="Octane Browser" />
+                <RegistryValue Name="ApplicationDescription" Type="string" Value="Octane Browser with separate profiles and Chrome extension support." />
+                <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#OctaneExe]&quot;,0" />
+                <RegistryValue Key="StartMenu" Name="StartMenuInternet" Type="string" Value="Octane Browser" />
+                <RegistryValue Key="URLAssociations" Name="http" Type="string" Value="OctaneBrowserURL" />
+                <RegistryValue Key="URLAssociations" Name="https" Type="string" Value="OctaneBrowserURL" />
+                <RegistryValue Key="FileAssociations" Name=".htm" Type="string" Value="OctaneBrowserHTML" />
+                <RegistryValue Key="FileAssociations" Name=".html" Type="string" Value="OctaneBrowserHTML" />
+                <RegistryValue Key="FileAssociations" Name=".pdf" Type="string" Value="OctaneBrowserPDF" />
+              </RegistryKey>
+            </RegistryKey>
+            <RegistryKey Root="HKCU" Key="Software\Classes\OctaneBrowserURL">
+              <RegistryValue Type="string" Value="Octane Browser Web Page" />
+              <RegistryValue Name="URL Protocol" Type="string" Value="" />
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OctaneExe]&quot;,0" />
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OctaneExe]&quot; --open-url &quot;%1&quot;" />
+            </RegistryKey>
+            <RegistryKey Root="HKCU" Key="Software\Classes\OctaneBrowserHTML">
+              <RegistryValue Type="string" Value="Octane Browser HTML Document" />
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OctaneExe]&quot;,0" />
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OctaneExe]&quot; --open-document &quot;%1&quot;" />
+            </RegistryKey>
+            <RegistryKey Root="HKCU" Key="Software\Classes\OctaneBrowserPDF">
+              <RegistryValue Type="string" Value="Octane Browser PDF Document" />
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OctaneExe]&quot;,0" />
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OctaneExe]&quot; --open-document &quot;%1&quot;" />
+            </RegistryKey>
           </Component>
           <Directory Id="Licenses" Name="licenses">
             <Component Id="License" Guid="946C88C4-156B-4CE3-AE2B-FD979F71C236">
@@ -52,6 +97,7 @@
     <StandardDirectory Id="ProgramMenuFolder" />
     <Feature Id="Octane" Title="Octane Browser" Level="1">
       <ComponentRef Id="Browser" />
+      <ComponentRef Id="BrowserRegistration" />
       <ComponentRef Id="License" />
       <ComponentRef Id="BlockerLicense" />
     </Feature>

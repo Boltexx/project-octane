@@ -5,6 +5,12 @@ const native = vi.hoisted(() => ({
   check: vi.fn(),
   relaunch: vi.fn(),
   autoCheck: "true",
+  windows: false,
+}));
+vi.mock("$shared/platform", () => ({
+  get IS_WINDOWS() {
+    return native.windows;
+  },
 }));
 vi.mock("$shared/ipc/bindings", async () => {
   const { mockBindings } = await import("$shared/testing/bindings");
@@ -29,6 +35,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers();
   native.autoCheck = "true";
+  native.windows = false;
   page = Object.assign(new EventTarget(), { visibilityState: "visible" as const });
   vi.stubGlobal("document", page);
 });
@@ -39,6 +46,20 @@ afterEach(() => {
 const load = () => import("../updates.svelte");
 
 describe("update schedule", () => {
+  it("uses only the native schedule on Windows and keeps explicit checks available", async () => {
+    native.windows = true;
+    native.status.mockResolvedValue({ state: "idle" });
+    native.check.mockResolvedValue({ state: "upToDate" });
+    const updates = await load();
+    await updates.init();
+    await vi.advanceTimersByTimeAsync(13 * HOUR);
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(native.check).not.toHaveBeenCalled();
+    await updates.check();
+    expect(native.check).toHaveBeenCalledOnce();
+    updates.dispose();
+  });
+
   it("checks thirty seconds after launch and then every six hours", async () => {
     native.status.mockResolvedValue({ state: "idle" });
     native.check.mockResolvedValue({ state: "upToDate" });
@@ -146,6 +167,18 @@ describe("update check", () => {
     await updates.init();
     await updates.check();
     expect(updates.status()).toEqual({ state: "failed" });
+    updates.dispose();
+  });
+
+  it("a missing native answer ends the pending check and allows retry", async () => {
+    native.status.mockResolvedValue({ state: "idle" });
+    native.check.mockResolvedValueOnce(null).mockResolvedValueOnce({ state: "upToDate" });
+    const updates = await load();
+    await updates.init();
+    await updates.check();
+    expect(updates.status()).toEqual({ state: "failed" });
+    await updates.check();
+    expect(updates.status()).toEqual({ state: "upToDate" });
     updates.dispose();
   });
 

@@ -4,8 +4,9 @@
   import { commands, type AboutInfo } from "$shared/ipc/bindings";
   import { preferences } from "$domain/preferences";
   import { runtime } from "$domain/runtime";
+  import { tabs } from "$domain/tabs";
   import { systemUpdateTarget, updates } from "$domain/updates";
-  import { IS_MAC } from "$shared/platform";
+  import { IS_MAC, IS_WINDOWS } from "$shared/platform";
   import { keymap } from "$domain/keymap";
   import * as notices from "$session/notice.svelte";
   import SettingsGroup from "$shared/ui/SettingsGroup";
@@ -40,13 +41,44 @@
   let platform = $derived(about ? m.about_platform({ os: about.os, arch: about.arch }) : "");
 
   let update = $derived(updates.status());
-  let updatable = $derived(update.state !== "unavailable");
+  const privateWindow = $derived(tabs.profile()?.kind === "incognito");
+  let updatable = $derived(!privateWindow && update.state !== "unavailable");
+  let online = $state(navigator.onLine);
+  let installer: HTMLDialogElement;
+  let requested = $state<string | null>(null);
+  let refused = $state<string | null>(null);
+  const uid = $props.id();
+  const ready = $derived(updatable && update.state === "ready" ? update.version : null);
+  $effect(() => {
+    if (requested !== null && requested !== ready && installer.open) installer.close();
+  });
+
+  function reviewUpdate() {
+    if (!ready || updates.pendingRelaunch()) return;
+    if (!IS_WINDOWS) {
+      void updates.relaunch();
+      return;
+    }
+    refused = null;
+    requested = ready;
+    installer.showModal();
+  }
+
+  async function install() {
+    const version = requested;
+    installer.close();
+    if (!version || version !== ready || updates.pendingRelaunch()) return;
+    if (!(await updates.relaunch()) && ready === version) refused = version;
+  }
+
   let updateLine = $derived.by(() => {
+    if (privateWindow) return m.update_private();
+    if (!online && ["idle", "upToDate", "failed"].includes(update.state)) return m.update_offline();
     switch (update.state) {
       case "unavailable":
-        return m.update_status_unavailable();
+        return IS_WINDOWS ? m.update_windows_unavailable() : m.update_status_unavailable();
       case "idle":
-        return m.pref_about_updates_help();
+        return IS_WINDOWS ? m.update_windows_idle() : m.pref_about_updates_help();
       case "checking":
         return m.update_status_checking();
       case "upToDate":
@@ -54,13 +86,17 @@
       case "downloading":
         return m.update_status_downloading();
       case "ready":
-        return update.retry_reason ?? m.update_status_ready({ version: update.version });
+        if (update.retry_reason) return update.retry_reason;
+        if (refused === update.version) return m.update_rejected();
+        return IS_WINDOWS
+          ? m.update_windows_ready({ version: update.version })
+          : m.update_status_ready({ version: update.version });
       case "manualInstall":
         return m.update_status_manual({ version: update.version });
       case "installing":
         return m.update_installing();
       case "failed":
-        return m.update_status_failed();
+        return IS_WINDOWS ? m.update_windows_failed() : m.update_status_failed();
     }
   });
   let security = $derived(
@@ -135,6 +171,22 @@
   }
 </script>
 
+<svelte:window ononline={() => (online = true)} onoffline={() => (online = false)} />
+
+<dialog
+  class="settings-modal"
+  bind:this={installer}
+  aria-labelledby={`${uid}-title`}
+  aria-describedby={`${uid}-detail`}
+  onclose={() => (requested = null)}
+>
+  <h2 id={`${uid}-title`}>{m.update_windows_title({ version: requested ?? "" })}</h2>
+  <p id={`${uid}-detail`}>{m.update_windows_detail()}</p>
+  <div class="actions">
+    <Button onclick={() => installer.close()}>{m.action_cancel()}</Button>
+    <Button variant="primary" onclick={() => void install()}>{m.update_windows_confirm()}</Button>
+  </div>
+</dialog>
 <header class="settings-about hero">
   <img class="brand-icon" src="/edenium-icon@2x.png" alt="" />
   <div class="identity">
@@ -148,16 +200,18 @@
 </header>
 <SettingsGroup title={m.about_group_software()}>
   <SettingsRow settingId="about.updates" title={m.pref_about_updates()} description={updateLine}>
-    {#if update.state === "ready" || update.state === "installing"}
+    {#if updatable && (update.state === "ready" || update.state === "installing")}
       <Button
         size="compact"
         variant="primary"
         pending={update.state === "installing" || updates.pendingRelaunch()}
-        onclick={() => void updates.relaunch()}>{m.update_relaunch()}</Button
+        onclick={reviewUpdate}
+        >{IS_WINDOWS ? m.update_windows_install() : m.update_relaunch()}</Button
       >
     {:else if updatable && update.state !== "manualInstall"}
       <Button
         size="compact"
+        disabled={!online}
         pending={update.state === "checking" || update.state === "downloading"}
         onclick={() => void updates.check()}>{m.update_check_now()}</Button
       >
@@ -258,6 +312,34 @@
 </SettingsGroup>
 
 <style>
+  dialog {
+    box-sizing: border-box;
+    inline-size: min(420px, calc(100vw - 40px));
+    max-block-size: calc(100vh - 40px);
+    overflow: auto;
+    margin: auto;
+    padding: 24px;
+    color: var(--color-text);
+    background: var(--color-raised);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  dialog h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  dialog p {
+    margin-block: 12px 20px;
+    color: var(--color-muted);
+    font-size: var(--text-label);
+    line-height: 1.5;
+  }
+
   .hero {
     gap: 20px;
     padding-block: 18px 40px;

@@ -6,7 +6,7 @@
 
 Octane Browser is the browser project of Project Octane. Formerly called Edenium, it is an independent fork of [Zephium Browser](https://github.com/zephium-browser/Zephium), with a custom browser interface and the existing Zephium Rust/Tauri browser runtime.
 
-Windows builds from 1.4.1 store browser profiles in `%APPDATA%\OctaneBrowserData`. The first launch renames the existing `%APPDATA%\app.edenium` folder automatically and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups). The release runs independently of Zephium accounts and hosted Work services. Automatic application updates are inactive until Octane Browser has its own signed release channel.
+Windows builds from 1.4.1 store browser profiles in `%APPDATA%\OctaneBrowserData`. The first launch renames the existing `%APPDATA%\app.edenium` folder automatically and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups). The release runs independently of Zephium accounts and hosted Work services. The 1.6.0 Windows x64 MSI registers Octane as an available browser and adds [signed Octane updates](docs/octane-windows-releases.md). Versions through 1.4.2 require one manual MSI upgrade.
 
 On Windows, open **Extensions** in each regular profile to install Surfshark and Bitwarden independently. Each shortcut downloads the Store package for review. In **Settings → General → Network**, select **Use system proxy** for a profile where Surfshark should control routing, save, and restart Octane. Choose the location inside Surfshark. A manual HTTP or SOCKS5 proxy can also be saved per profile. **Use browser default** restores inheritance from the existing browser preference.
 
@@ -25,7 +25,7 @@ pnpm -C desktop build
 
 The Windows executable is `target/release/Octane Browser.exe`. The desktop bundle is produced by Tauri under `target/release/bundle/`. Build artifacts and dependency caches are ignored by Git.
 
-Run the [Windows regression suite](docs/edenium-windows-qa.md) before publishing a build. The inherited GitHub release workflows are restricted to the upstream repository while Octane Browser's own release pipeline is pending.
+Run the [Windows regression suite](docs/edenium-windows-qa.md) before publishing a build. Use the [Octane release procedure](docs/octane-windows-releases.md) for the installable MSI, release signatures and rollback kit. The inherited Zephium release workflows are restricted to the upstream repository.
 
 ## Upstream and licensing
 

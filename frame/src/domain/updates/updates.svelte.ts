@@ -1,11 +1,12 @@
 /**
- * Zephium's own updates, as native reports them. A check downloads a newer
- * release in the background; nothing installs until the person relaunches.
+ * The native updater downloads and verifies a newer release in the
+ * background. Installation always needs an explicit action.
  * Development builds report `unavailable` and are never checked.
  */
 import { commands, type UpdateStatus } from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
 import { events } from "$shared/ipc/native-events";
+import { IS_WINDOWS } from "$shared/platform";
 
 /** After launch, long enough to stay out of startup's way. */
 export const FIRST_CHECK_MS = 30_000;
@@ -50,7 +51,7 @@ function idle(state: UpdateStatus["state"]) {
 
 async function settleCheck(read: number) {
   try {
-    admit(await commands.updateCheck(), read);
+    admit((await commands.updateCheck()) ?? { state: "failed" }, read);
   } catch {
     if (read === epoch) current = { state: "failed" };
   }
@@ -138,8 +139,12 @@ export function init(): Promise<void> {
       if (generation === lifetime) stopNative = stop;
       else stop();
     });
-  timer = setTimeout(() => void scheduled(generation), FIRST_CHECK_MS);
-  document.addEventListener("visibilitychange", onVisible);
+  // Windows owns the schedule and reads the saved auto-check preference.
+  // The frame only listens for native changes and accepts manual checks.
+  if (!IS_WINDOWS) {
+    timer = setTimeout(() => void scheduled(generation), FIRST_CHECK_MS);
+    document.addEventListener("visibilitychange", onVisible);
+  }
   return refresh();
 }
 

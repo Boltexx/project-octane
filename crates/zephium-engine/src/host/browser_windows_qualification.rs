@@ -130,6 +130,161 @@ fn native_page_memory_survives_tab_switches() {
 }
 
 #[test]
+#[ignore = "requires installed WebView2; hidden pages and two disposable profiles"]
+fn native_isolated_profiles_keep_state_across_sleep_cycles() {
+    use crate::platform::imp::{main_frame_id, resume, sample_renderers, try_suspend};
+    use std::borrow::Cow;
+    use std::sync::mpsc;
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    use windows_core::Interface;
+
+    fn check_script(view: &wry::WebView, expression: &str) {
+        let (send, receive) = mpsc::channel();
+        view.evaluate_script_with_callback(expression, move |result| {
+            let _ = send.send(result);
+        })
+        .unwrap();
+        until(|| match receive.try_recv() {
+            Ok(value) => {
+                assert_eq!(value, "true", "{expression}");
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(_) => panic!("fixture renderer disappeared"),
+        });
+    }
+
+    fn suspended(view: &wry::WebView) -> bool {
+        let core = view.webview().cast::<ICoreWebView2_3>().unwrap();
+        let mut flag = windows_core::BOOL::default();
+        // SAFETY: this test owns the view and pumps its STA.
+        unsafe { core.IsSuspended(&mut flag) }.unwrap();
+        flag.as_bool()
+    }
+
+    fn renderer_bytes(view: &wry::WebView, frame: u32) -> u64 {
+        let result = Rc::new(RefCell::new(None));
+        let completed = result.clone();
+        assert!(sample_renderers(&view.environment(), move |rows| {
+            *completed.borrow_mut() = Some(rows);
+        }));
+        until(|| result.borrow().is_some());
+        let rows = result.borrow_mut().take().unwrap();
+        let bytes = rows
+            .iter()
+            .filter(|(_, frames)| frames.contains(&frame))
+            .map(|(bytes, _)| bytes)
+            .sum::<u64>();
+        assert!(bytes > 0, "missing renderer for frame {frame}");
+        bytes
+    }
+
+    let cycles = std::env::var("OCTANE_TEST_SLEEP_CYCLES")
+        .map_or(64, |value| value.parse::<usize>().unwrap());
+    assert!((1..=1024).contains(&cycles));
+    assert!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none());
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+    let host = Host::new();
+    let profiles = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut contexts = profiles
+        .each_ref()
+        .map(|dir| wry::WebContext::new(Some(dir.path().to_owned())));
+    let mut views = Vec::new();
+    let mut processes = Vec::new();
+    for (index, context) in contexts.iter_mut().enumerate() {
+        let (send, receive) = mpsc::channel();
+        // Both views have the same origin. The response never leaves the test.
+        let view = WebViewBuilder::new_with_web_context(context)
+            .with_visible(false)
+            .with_focused(false)
+            .with_custom_protocol("fixture".to_owned(), |_, _| {
+                wry::http::Response::builder()
+                    .header("Content-Type", "text/html")
+                    .body(Cow::Borrowed(
+                        b"<!doctype html><textarea></textarea>".as_slice(),
+                    ))
+                    .unwrap()
+            })
+            .with_url("fixture://localhost/")
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, wry::PageLoadEvent::Finished) {
+                    let _ = send.send(());
+                }
+            })
+            .build_as_child(&host)
+            .unwrap();
+        until(|| receive.try_recv().is_ok());
+        check_script(&view, "document.cookie === '' && localStorage.length === 0");
+        check_script(
+            &view,
+            &format!(
+                "document.cookie='fixture={index}';
+             localStorage.marker='{index}';
+             document.querySelector('textarea').value='draft-{index}';
+             window.rounds=0; true"
+            ),
+        );
+        let mut pid = 0;
+        // SAFETY: query this fixture's own process and hold a wait-only handle.
+        unsafe { view.webview().BrowserProcessId(&mut pid) }.unwrap();
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.unwrap();
+        processes.push((pid, process, unsafe {
+            OwnedHandle::from_raw_handle(process.0)
+        }));
+        let frame = main_frame_id(&view).unwrap();
+        views.push((view, frame));
+    }
+    assert_ne!(processes[0].0, processes[1].0);
+    let started = Instant::now();
+    let mut snapshots = Vec::with_capacity(cycles);
+    for turn in 1..=cycles {
+        for (view, _) in &views {
+            let result = Rc::new(RefCell::new(None));
+            let done = result.clone();
+            assert!(try_suspend(view, move |ok| *done.borrow_mut() = Some(ok)));
+            until(|| result.borrow().is_some());
+            assert_eq!(*result.borrow(), Some(true));
+            assert!(suspended(view));
+        }
+        // Sample while both renderers sleep. The monitor itself must not
+        // wake either one, including a sibling in another environment.
+        let bytes = views
+            .iter()
+            .map(|(view, frame)| renderer_bytes(view, *frame))
+            .sum::<u64>();
+        for (index, (view, _)) in views.iter().enumerate() {
+            assert!(suspended(view), "sampling woke a suspended page");
+            resume(view);
+            assert!(!suspended(view));
+            check_script(
+                view,
+                &format!(
+                    "document.cookie==='fixture={index}' &&
+                 localStorage.marker==='{index}' &&
+                 document.querySelector('textarea').value==='draft-{index}' &&
+                 ++window.rounds==={turn}"
+                ),
+            );
+        }
+        snapshots.push(bytes);
+    }
+    println!("profiles=2 cycles_each={cycles} elapsed_ms={} combined_renderer_private_bytes first={} last={} peak={}",
+        started.elapsed().as_millis(), snapshots[0], snapshots.last().unwrap(), snapshots.iter().max().unwrap());
+    drop(views);
+    drop(contexts);
+    for (_, process, _owner) in processes {
+        until(|| unsafe { WaitForSingleObject(process, 0) } == windows::Win32::Foundation::WAIT_OBJECT_0);
+    }
+    for profile in profiles {
+        profile.close().unwrap();
+    }
+    drop(host);
+    unsafe { windows::Win32::System::Com::CoUninitialize() };
+}
+
+#[test]
 #[ignore = "requires installed WebView2; uses a disposable profile and loopback download"]
 fn native_download_staging_and_media_capabilities() {
     unsafe {

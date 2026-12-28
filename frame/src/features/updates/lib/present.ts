@@ -8,7 +8,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import * as m from "$shared/i18n/messages";
 import { commands } from "$shared/ipc/bindings";
-import { IS_MAC } from "$shared/platform";
+import { IS_MAC, IS_WINDOWS } from "$shared/platform";
 import type { SidebarCardAction } from "$shared/ui/SidebarCard";
 import { updates } from "$domain/updates";
 import * as notices from "./notices.svelte";
@@ -92,10 +92,13 @@ export const pillLabel = (pill: UpdatePill) =>
   pill.kind === "manual"
     ? m.pref_about_updates()
     : pill.kind === "ready"
-      ? m.update_relaunch()
+      ? IS_WINDOWS
+        ? m.update_review()
+        : m.update_relaunch()
       : m.update_installing();
 
 export function activatePill(pill: UpdatePill) {
-  if (pill.kind === "manual") void commands.runCommand("settings.about").catch(() => {});
+  if (pill.kind === "manual" || (IS_WINDOWS && pill.kind === "ready"))
+    void commands.runCommand("settings.about").catch(() => {});
   else if (pill.kind === "ready") void updates.relaunch();
 }

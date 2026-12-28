@@ -1,158 +1,76 @@
-//! Windows has no API that makes an app the default browser; an app registers
-//! itself as a candidate and the person chooses it in Settings. Registration
-//! is per user, so no installer or elevation is involved, and both installers
-//! remove these keys on uninstall.
+//! Windows browser registration belongs to the per-user MSI. A portable
+//! copy or a QA build must never divert links away from an installation.
 
 use std::ffi::c_void;
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    HKEY_LOCAL_MACHINE, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
 };
-use windows::Win32::UI::Shell::{SHChangeNotify, ShellExecuteW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub(crate) const CLIENT: &str = "Octane Browser";
-pub(crate) const PROG_ID: &str = "OctaneBrowserURL";
-const CLIENT_KEY: &str = r"Software\Clients\StartMenuInternet\Octane Browser";
+const CLIENT: &str = "Octane Browser";
+const PROG_ID: &str = "OctaneBrowserURL";
 const CAPABILITIES: &str = r"Software\Clients\StartMenuInternet\Octane Browser\Capabilities";
 const SCHEMES: [&str; 2] = ["http", "https"];
 
-/// Whether the person's own choice for both web schemes is Octane Browser.
 pub(crate) fn is_default() -> bool {
-    SCHEMES.iter().all(|scheme| {
-        let key = format!(
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoice"
-        );
-        read_string(&key, "ProgId").as_deref() == Some(PROG_ID)
-    })
+    can_request()
+        && SCHEMES.iter().all(|scheme| {
+            let key = format!(
+                r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoice"
+            );
+            read_string(&key, "ProgId").is_some_and(|id| id.eq_ignore_ascii_case(PROG_ID))
+        })
 }
 
-/// Registers Octane Browser as a browser for the current user. Idempotent; the
-/// command line always points at the running executable, so it follows a
-/// moved or updated install.
-pub(crate) fn register() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
+pub(crate) fn can_request() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.to_str()
+                .map(|exe| installed_registration(exe, read_string))
+        })
+        .unwrap_or(false)
+}
+
+fn installed_registration(exe: &str, read: impl Fn(&str, &str) -> Option<String>) -> bool {
+    let matches = |key: &str, name: &str, expected: &str| {
+        read(key, name).is_some_and(|value| value.eq_ignore_ascii_case(expected))
     };
-    let exe = exe.display().to_string();
-    let open = format!("\"{exe}\" \"%1\"");
-    let icon = format!("\"{exe}\",0");
-    let entries: [(String, &str, String); 14] = [
-        (
-            format!(r"Software\Classes\{PROG_ID}"),
+    matches(r"Software\RegisteredApplications", CLIENT, CAPABILITIES)
+        && SCHEMES
+            .iter()
+            .all(|scheme| matches(&format!(r"{CAPABILITIES}\URLAssociations"), scheme, PROG_ID))
+        && matches(
+            &format!(r"Software\Classes\{PROG_ID}\shell\open\command"),
             "",
-            "Octane Browser Web Page".into(),
-        ),
-        (
-            format!(r"Software\Classes\{PROG_ID}"),
-            "URL Protocol",
-            String::new(),
-        ),
-        (
-            format!(r"Software\Classes\{PROG_ID}\DefaultIcon"),
-            "",
-            icon.clone(),
-        ),
-        (
-            format!(r"Software\Classes\{PROG_ID}\shell\open\command"),
-            "",
-            open,
-        ),
-        (CLIENT_KEY.into(), "", "Octane Browser".into()),
-        (format!(r"{CLIENT_KEY}\DefaultIcon"), "", icon.clone()),
-        (
-            format!(r"{CLIENT_KEY}\shell\open\command"),
-            "",
-            format!("\"{exe}\""),
-        ),
-        (CAPABILITIES.into(), "ApplicationName", "Octane Browser".into()),
-        (
-            CAPABILITIES.into(),
-            "ApplicationDescription",
-            "A browser with separate profiles and Chrome extension support.".into(),
-        ),
-        (CAPABILITIES.into(), "ApplicationIcon", icon),
-        (
-            format!(r"{CAPABILITIES}\StartMenu"),
-            "StartMenuInternet",
-            CLIENT.into(),
-        ),
-        (
-            format!(r"{CAPABILITIES}\URLAssociations"),
-            "http",
-            PROG_ID.into(),
-        ),
-        (
-            format!(r"{CAPABILITIES}\URLAssociations"),
-            "https",
-            PROG_ID.into(),
-        ),
-        (
-            r"Software\RegisteredApplications".into(),
-            CLIENT,
-            CAPABILITIES.into(),
-        ),
-    ];
-    let written = entries
-        .iter()
-        .all(|(key, name, value)| write_string(key, name, value));
-    // SAFETY: a documented broadcast with no item pointers.
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
-    written
+            &format!(r#""{exe}" --open-url "%1""#),
+        )
 }
 
-/// Opens Default apps at Octane Browser's own page (Windows 11), or the list on
-/// Windows 10, which ignores the parameter.
+/// Windows 11 can open the installed entry directly. Older systems show the list.
 pub(crate) fn open_settings() -> bool {
-    let target = HSTRING::from(format!(
-        "ms-settings:defaultapps?registeredAppUser={CLIENT}"
-    ));
+    if !can_request() {
+        return false;
+    }
     // SAFETY: all strings outlive the call; no window owner is needed.
     let result = unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            &target,
+            w!("ms-settings:defaultapps?registeredAppUser=Octane%20Browser"),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
-    // ShellExecute reports success as any value above 32.
     result.0 as usize > 32
 }
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn write_string(key: &str, name: &str, value: &str) -> bool {
-    let key = wide(key);
-    let name = wide(name);
-    let data: Vec<u8> = wide(value).into_iter().flat_map(u16::to_le_bytes).collect();
-    let mut handle = HKEY::default();
-    // SAFETY: pointers come from live buffers; the handle is closed below.
-    unsafe {
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key.as_ptr()),
-            None,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut handle,
-            None,
-        ) != ERROR_SUCCESS
-        {
-            return false;
-        }
-        let written = RegSetValueExW(handle, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&data));
-        let _ = RegCloseKey(handle);
-        written == ERROR_SUCCESS
-    }
 }
 
 fn read_string(key: &str, name: &str) -> Option<String> {
@@ -167,7 +85,7 @@ pub(crate) fn read_machine_string(key: &str, name: &str) -> Option<String> {
 fn read_string_in(root: HKEY, key: &str, name: &str) -> Option<String> {
     let key = wide(key);
     let name = wide(name);
-    let mut buffer = [0u16; 128];
+    let mut buffer = [0u16; 1024];
     let mut size = std::mem::size_of_val(&buffer) as u32;
     // SAFETY: the buffer and its byte size describe the same live array.
     let status: WIN32_ERROR = unsafe {
@@ -186,4 +104,33 @@ fn read_string_in(root: HKEY, key: &str, name: &str) -> Option<String> {
     }
     let length = (size as usize / 2).saturating_sub(1).min(buffer.len());
     Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_registered_executable_can_request_defaults() {
+        let path = r"C:\User Apps\Octane Browser\Octane Browser.exe";
+        let lookup = |key: &str, name: &str| match (key, name) {
+            (r"Software\RegisteredApplications", CLIENT) => Some(CAPABILITIES.to_owned()),
+            (r"Software\Classes\OctaneBrowserURL\shell\open\command", "") => {
+                Some(format!(r#""{path}" --open-url "%1""#))
+            }
+            (_, "http" | "https") if key == format!(r"{CAPABILITIES}\URLAssociations") => {
+                Some(PROG_ID.to_owned())
+            }
+            _ => None,
+        };
+        assert!(installed_registration(path, lookup));
+        assert!(!installed_registration(
+            r"C:\Other\Octane Browser.exe",
+            lookup
+        ));
+        assert!(!installed_registration(path, |_, _| None));
+        assert!(!installed_registration(path, |key, name| {
+            (name != "https").then(|| lookup(key, name)).flatten()
+        }));
+    }
 }

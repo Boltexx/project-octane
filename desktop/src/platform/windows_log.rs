@@ -150,7 +150,7 @@ pub(super) fn is_reparse_point(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
-pub(super) fn open_directory_chain(directory: &Path) -> io::Result<Vec<File>> {
+pub(crate) fn open_directory_chain(directory: &Path) -> io::Result<Vec<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -190,7 +190,7 @@ pub(super) fn open_directory_chain(directory: &Path) -> io::Result<Vec<File>> {
     Ok(handles)
 }
 
-fn validate_open_file(file: &File, path: &Path) -> io::Result<()> {
+pub(crate) fn validate_open_file(file: &File, path: &Path) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{

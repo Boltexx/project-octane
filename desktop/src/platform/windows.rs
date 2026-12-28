@@ -146,6 +146,7 @@ pub fn enforce_runtime_security_floor(
 #[path = "windows_log.rs"]
 mod windows_log;
 pub use windows_log::redirect_stderr;
+pub(crate) use windows_log::{open_directory_chain, validate_open_file};
 
 pub fn init(
     window: &WebviewWindow,

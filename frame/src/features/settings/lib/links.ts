@@ -1,6 +1,5 @@
+const project = "https://github.com/Boltexx/project-octane";
 export const links = [
-  {
-    url: "https://github.com/zephium-browser/Zephium",
-    label: "Zephium (upstream source)",
-  },
+  { url: project, label: "GitHub" },
+  { url: project + "/releases/latest", label: "Latest release" },
 ] as const;

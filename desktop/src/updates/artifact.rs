@@ -18,6 +18,11 @@ pub(super) struct Artifact {
 }
 
 impl Artifact {
+    #[cfg(target_os = "windows")]
+    pub(super) fn trusted_comment(&self) -> &str {
+        self.signature.trusted_comment()
+    }
+
     fn new(file: File, key: &str, signature: &str) -> Result<Self, String> {
         let mut artifact = Self {
             file,
@@ -81,7 +86,7 @@ impl Artifact {
     }
 }
 
-fn decode(value: &str) -> Result<String, String> {
+pub(super) fn decode(value: &str) -> Result<String, String> {
     if value.len() > MAX_SIGNATURE_BYTES {
         return Err("update signature metadata exceeds the size limit".into());
     }
