@@ -68,7 +68,7 @@
         <Control Id="Location" Type="Text" X="18" Y="70" Width="324" Height="44"
                  Text="Prohlížeč se nainstaluje jen pro váš účet do složky [INSTALLDIR]" />
         <Control Id="Data" Type="Text" X="18" Y="117" Width="322" Height="45"
-                 Text="Před instalací zavřete všechna okna Octane. Stávající profily zůstanou zachované. Po dokončení otevřete Octane Browser z nabídky Start." />
+                 Text="Před instalací zavřete všechna okna Octane. Při prvním spuštění Octane přejmenuje složku app.edenium na OctaneBrowserData." />
         <Control Id="Rule" Type="Line" X="0" Y="169" Width="358" Height="1" />
         <Control Id="Install" Type="PushButton" X="176" Y="182" Width="84" Height="23" Default="yes" Text="&amp;Instalovat">
           <Publish Event="EndDialog" Value="Return" />

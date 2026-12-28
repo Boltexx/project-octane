@@ -1,4 +1,4 @@
-# Octane Browser 1.4.0 for Windows
+# Octane Browser 1.4 for Windows
 
 ## Task Manager
 
@@ -55,7 +55,7 @@ Use a Windows x64 development machine with locked project dependencies, the
 WiX assembly through `-WixDll`. Run from the repository root in PowerShell.
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.4.0'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.4.1'
 pnpm -C desktop exec tauri build --features custom-protocol --no-bundle --no-sign
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
 .\desktop\windows\build-installer.ps1
@@ -73,10 +73,23 @@ version. Create a test bookmark, close the app, uninstall and reinstall. The
 bookmark should still be there. Verify that a newer release upgrades the same
 per-user installation and that the older MSI refuses to downgrade it.
 
-## Backing up a profile
+## Profile migration and backups
+
+Starting with 1.4.1, the Windows release uses `%APPDATA%\OctaneBrowserData`.
+The MSI installs only the application. On first launch the browser renames
+`%APPDATA%\app.edenium` in place before opening the databases or WebView2.
+The application identifier remains `app.edenium`. Development and QA builds
+with their own identifiers keep separate folders.
+
+Close all earlier versions before upgrading. If the old directory is locked,
+wait for the previous process to exit and reopen 1.4.1. If both directories
+exist, Octane stops to avoid merging or replacing profiles. With the browser
+closed, back up both folders outside the two locations, then leave only the
+profile set to use in `%APPDATA%\OctaneBrowserData`. Avoid running older
+versions afterwards, since they may recreate the old folder.
 
 Close every Octane window and let the process exit before copying the entire
-`%APPDATA%\app.edenium` folder. This preserves the profile index, per-profile
+`%APPDATA%\OctaneBrowserData` folder. This preserves the profile index, per-profile
 databases, WebView2 data, extensions and notes together. Keep the backup
 private. The MSI never includes that folder. Existing profiles are reused
 automatically on the same Windows account. Some sign-ins may need to be

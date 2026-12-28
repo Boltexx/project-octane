@@ -692,6 +692,7 @@ pub(crate) fn protected_path(path: &Path) -> bool {
                 | "cookies" | "login data" | "web data" | "key4.db" | "logins.json")
             || name.starts_with("app.zephium")
             || name.starts_with("app.edenium")
+            || name == "octanebrowserdata"
             || name == ".zephium-native-v1"
             || name == ".edenium-native-v1"
             || [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"]
@@ -2041,6 +2042,8 @@ mod tests {
             ".config/gcloud/accounts",
             "AppData/Roaming/app.zephium",
             "AppData/Roaming/app.edenium",
+            "OctaneBrowserData",
+            "backup/OCTANEBROWSERDATA/web-content",
             ".zephium-native-v1",
             ".ZEPHIUM-NATIVE-V1/app.zephium.webext-qa/session",
             ".edenium-native-v1",

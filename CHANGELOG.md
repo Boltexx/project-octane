@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1 - Windows profile directory
+
+- Use `%APPDATA%\OctaneBrowserData` for profiles, cookies, notes, extensions and browser diagnostics. On the first launch, Octane renames the previous `app.edenium` directory in place.
+- Keep the original application identity for Windows integration and stored credentials. Preserve separate development and QA profiles.
+- Stop safely if the old directory is locked, either location is redirected or both folders already exist. Close older versions before upgrading.
+
 ## 1.4.0 - Windows performance and installation
 
 - Open Task Manager with Shift+Esc or Tools → Task Manager. See private memory and CPU by Octane and WebView2 process and tab states for the current profile.

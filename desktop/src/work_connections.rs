@@ -45,10 +45,9 @@ mod live {
             return Ok(store);
         }
         let data = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| WorkError::Unavailable)?;
-        store::install(&data);
+            .try_state::<crate::ApplicationDataRoot>()
+            .ok_or(WorkError::Unavailable)?;
+        store::install(&data.0);
         store::shared().ok_or(WorkError::Unavailable)
     }
 

@@ -10,10 +10,10 @@ static RECENT_VIEWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 pub(crate) fn install(app: &tauri::AppHandle) {
     use tauri::Manager;
-    let Ok(directory) = app.path().app_data_dir() else {
+    let Some(directory) = app.try_state::<crate::ApplicationDataRoot>() else {
         return;
     };
-    if DIRECTORY.set(directory.join("captures")).is_ok() {
+    if DIRECTORY.set(directory.0.join("captures")).is_ok() {
         zephium_agentic::capture_app_views(capture);
     }
 }

@@ -2420,6 +2420,9 @@ fn shutdown_started(app: &tauri::AppHandle) -> bool {
         .is_some_and(|state| state.terminal_started())
 }
 
+#[cfg(feature = "work-product")]
+struct ApplicationDataRoot(std::path::PathBuf);
+
 const MAIN_LABEL: &str = "main";
 #[cfg(any(target_os = "windows", test))]
 const PRIVILEGED_MAIN_ENVIRONMENT: u8 = 1 << 0;
@@ -6760,6 +6763,8 @@ pub fn run() {
                 shutdown.prepare_hard_exit_watchdog()?;
                 specta.mount_events(app);
                 let data_dir = app.path().app_data_dir()?;
+                #[cfg(target_os = "windows")]
+                let data_dir = platform::imp::profile_data::resolve(data_dir, &app.config().identifier)?;
                 #[cfg(all(target_os = "windows", feature = "webext-qa"))]
                 let qa_session = webext_qa::session_label("--webext-qa-session=")?;
                 #[cfg(all(target_os = "windows", feature = "webext-qa"))]
@@ -6773,6 +6778,8 @@ pub fn run() {
                 #[cfg(all(feature = "macos-work-navigation-probe", target_os = "macos"))]
                 navigation_probe::validate_data_root(&data_dir)?;
                 std::fs::create_dir_all(&data_dir)?;
+                #[cfg(feature = "work-product")]
+                app.manage(ApplicationDataRoot(data_dir.clone()));
                 #[cfg(target_os = "windows")]
                 updates::restore(app.handle(), &data_dir);
                 #[cfg(feature = "work-product")]

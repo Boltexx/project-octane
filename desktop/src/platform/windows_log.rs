@@ -143,14 +143,14 @@ fn archive_path(directory: &Path, index: usize) -> PathBuf {
     directory.join(format!("edenium.{index}.log"))
 }
 
-fn is_reparse_point(metadata: &Metadata) -> bool {
+pub(super) fn is_reparse_point(metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
-fn open_directory_chain(directory: &Path) -> io::Result<Vec<File>> {
+pub(super) fn open_directory_chain(directory: &Path) -> io::Result<Vec<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,

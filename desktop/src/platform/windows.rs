@@ -4,6 +4,8 @@ mod caption;
 mod menus;
 #[path = "windows_pointer.rs"]
 mod pointer;
+#[path = "windows_profile_data.rs"]
+pub(crate) mod profile_data;
 #[path = "windows_renderer.rs"]
 pub(crate) mod renderer;
 #[path = "windows_sidebar_edge.rs"]
@@ -78,9 +80,8 @@ pub fn finalize_privileged_environment_observers(expected_labels: &[&str]) -> bo
     zephium_engine::finalize_privileged_environment_registrations(expected_labels)
 }
 
-/// Starts the log before anything can fail, in the folder Tauri will resolve
-/// as the app data directory: a launch that stops before setup (a refused
-/// runtime, a failed build) would otherwise leave nothing to read.
+/// Log preflight errors when the data root is already established.
+/// On first run, setup must select the directory before any log can lock it.
 pub fn open_startup_log(identifier: &str) {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -98,7 +99,9 @@ pub fn open_startup_log(identifier: &str) {
         CoTaskMemFree(Some(folder.0.cast()));
         path
     };
-    let directory = roaming.join(identifier);
+    let Some(directory) = profile_data::early_log(&roaming, identifier) else {
+        return;
+    };
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }

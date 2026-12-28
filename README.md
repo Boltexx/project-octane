@@ -6,7 +6,7 @@
 
 Octane Browser is the browser project of Project Octane. Formerly called Edenium, it is an independent fork of [Zephium Browser](https://github.com/zephium-browser/Zephium), with a custom browser interface and the existing Zephium Rust/Tauri browser runtime.
 
-Octane Browser keeps its browsing data under the existing `app.edenium` identity so that Edenium profiles, cookies, bookmarks and extensions remain available. The release runs independently of Zephium accounts and hosted Work services. Automatic application updates are inactive until Octane Browser has its own signed release channel.
+Windows builds from 1.4.1 store browser profiles in `%APPDATA%\OctaneBrowserData`. The first launch renames the existing `%APPDATA%\app.edenium` folder automatically and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups). The release runs independently of Zephium accounts and hosted Work services. Automatic application updates are inactive until Octane Browser has its own signed release channel.
 
 On Windows, open **Extensions** in each regular profile to install Surfshark and Bitwarden independently. Each shortcut downloads the Store package for review. In **Settings → General → Network**, select **Use system proxy** for a profile where Surfshark should control routing, save, and restart Octane. Choose the location inside Surfshark. A manual HTTP or SOCKS5 proxy can also be saved per profile. **Use browser default** restores inheritance from the existing browser preference.
 
