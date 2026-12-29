@@ -11,6 +11,8 @@ use zephium_webext::{archive, crx, manifest::Manifest, store, ExtensionId};
 use super::install::{discard, download, publish, stage, store_client, Source};
 use crate::webext::{Entry, WebExtensions};
 
+mod policy;
+
 /// The first check waits so launch stays free of network work.
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(5 * 60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60 * 60);
@@ -160,7 +162,7 @@ fn update_profile(
         std::slice::from_ref(&old),
     )?
     .pending;
-    let result = publish_update(extensions, &old, &pending, version);
+    let result = publish_update(extensions, profile, &old, &pending, version);
     // publish moves the prepared tree. Held, stale or failed updates must
     // also release the staged tree, including on an early return.
     discard(&pending);
@@ -169,12 +171,12 @@ fn update_profile(
 
 fn publish_update(
     extensions: &WebExtensions,
+    profile: ProfileId,
     old: &Entry,
     pending: &crate::webext::Pending,
     version: &str,
 ) -> Result<Option<crate::webext::Registry>, String> {
     let fresh = &pending.entry;
-    let profile = pending.profile;
     if fresh.version != version || !store::compare_versions(&fresh.version, &old.version).is_gt() {
         return Err("the signed package does not match the newer Store version".into());
     }
@@ -185,34 +187,61 @@ fn publish_update(
     let mut registry = extensions.registry(profile);
     // Staging is intentionally unlocked. A new review, a site restriction,
     // a change of optional permissions or a removal wins any race.
-    let Some(entry) = registry.extensions.iter_mut().find(|entry| {
-        entry.id == fresh.id
+    let Some(entry) = registry
+        .extensions
+        .iter_mut()
+        .find(|entry| entry.id == old.id)
+    else {
+        return Ok(None);
+    };
+    let decision = policy::decide(policy::Update {
+        target_profile: u128::from_be_bytes(profile.bytes()),
+        staged_profile: u128::from_be_bytes(pending.profile.bytes()),
+        same_installation: fresh.id == old.id
+            && fresh.install == old.install
             && entry.install == old.install
-            && entry.source == old.source
+            && pending
+                .previous
+                .as_ref()
+                .is_some_and(|(install, source)| install == &old.install && source == &old.source),
+        snapshot_current: entry.source == old.source
             && entry.version == old.version
-            && !entry.sideloaded
+            && entry.package == old.package
+            && entry.compat == old.compat
+            && entry.prepared_digest == old.prepared_digest
             && entry.access == fresh.access
             && entry.access == old.access
             && entry.hosts == old.hosts
             && entry.reviewed_permissions == old.reviewed_permissions
             && entry.permissions == old.permissions
             && entry.publisher_verified == old.publisher_verified
-    }) else {
-        return Ok(None);
-    };
-    if needs_review {
-        if entry.held_update.as_deref() != Some(version) {
-            entry.held_update = Some(fresh.version.clone());
-            extensions.save_holder(profile, &registry)?;
+            && entry.held_update == old.held_update,
+        store_only: !old.sideloaded && !entry.sideloaded && !fresh.sideloaded,
+        publisher_verified: fresh.publisher_verified
+            && matches!(pending.original, crate::webext::Original::Crx(_)),
+        review_required: needs_review,
+        previous_publisher_verified: old.publisher_verified,
+        previous_native_grant: old.native_messaging_granted,
+        live_native_grant: entry.native_messaging_granted,
+        staged_native_grant: fresh.native_messaging_granted,
+    });
+    let native_grant = match decision {
+        policy::Decision::Discard => return Ok(None),
+        policy::Decision::Review => {
+            if entry.held_update.as_deref() != Some(version) {
+                entry.held_update = Some(fresh.version.clone());
+                extensions.save_holder(profile, &registry)?;
+            }
+            return Ok(None);
         }
-        return Ok(None);
-    }
+        policy::Decision::Apply { native_grant } => native_grant,
+    };
     publish(&extensions.packages(&fresh.id), pending)?;
     *entry = Entry {
         install: entry.install.clone(),
         enabled: entry.enabled,
         pinned: entry.pinned,
-        native_messaging_granted: fresh.publisher_verified && entry.native_messaging_granted,
+        native_messaging_granted: native_grant,
         ..fresh.clone()
     };
     Ok(extensions
@@ -221,14 +250,13 @@ fn publish_update(
 }
 
 fn requires_review(root: &Path, profile: ProfileId, old: &Entry, fresh: &Entry) -> bool {
-    let Some(baseline) = permission_baseline(root, profile, old) else {
-        return true;
-    };
-    fresh
-        .reviewed_permissions
-        .iter()
-        .any(|name| !baseline.contains(name))
-        || fresh.hosts.iter().any(|host| !old.hosts.contains(host))
+    let baseline = permission_baseline(root, profile, old);
+    policy::requires_review(
+        baseline.as_deref(),
+        &fresh.reviewed_permissions,
+        &old.hosts,
+        &fresh.hosts,
+    )
 }
 
 fn permission_baseline(root: &Path, profile: ProfileId, old: &Entry) -> Option<Vec<String>> {
@@ -399,6 +427,104 @@ mod tests {
         assert_ne!(all.package, limited.package);
         assert!(apply(restricted).is_none());
         assert!(apply(profile).is_none());
+    }
+
+    #[test]
+    fn stale_or_cross_profile_updates_cannot_publish_or_queue_a_review() {
+        let root = tempfile::tempdir().unwrap();
+        let extensions = WebExtensions {
+            root: root.path().to_owned(),
+            state: Default::default(),
+        };
+        let signed = include_bytes!("../../../tests/fixtures/webext-native.crx");
+        let id = crx::verify(signed, None).unwrap().id;
+        let profile = ProfileId::from(1);
+        let other = ProfileId::from(1 | (1 << 127));
+        let prepare = |installed: &[Entry]| {
+            stage(
+                root.path(),
+                Source::Store(id.clone(), signed.to_vec()),
+                profile,
+                installed,
+            )
+            .unwrap()
+            .pending
+        };
+        let first = prepare(&[]);
+        let mut old = first.entry.clone();
+        discard(&first);
+        old.version = "0".into();
+        old.source = "old".into();
+        old.native_messaging_granted = true;
+        let mut pending = prepare(std::slice::from_ref(&old));
+        let version = pending.entry.version.clone();
+        let save = |owner, entry: &Entry| {
+            extensions
+                .save(
+                    owner,
+                    &crate::webext::Registry {
+                        extensions: vec![entry.clone()],
+                    },
+                )
+                .unwrap();
+        };
+        // Even identical stored install IDs and grants cannot confer authority
+        // to move a prepared package between profiles.
+        save(profile, &old);
+        save(other, &old);
+        let denied = |owner, candidate: &crate::webext::Pending| {
+            let read = |p| std::fs::read(extensions.registry_path(p)).unwrap();
+            let before = [read(profile), read(other)];
+            assert!(
+                publish_update(&extensions, owner, &old, candidate, &version)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(before, [read(profile), read(other)]);
+            assert!(candidate.staged.is_dir());
+            assert!(!extensions
+                .packages(&old.id)
+                .join(&candidate.entry.package)
+                .exists());
+        };
+        denied(other, &pending);
+        pending.entry.hosts.push("https://new.example/*".into());
+        denied(other, &pending);
+        pending.entry.hosts.pop();
+        let previous = pending.previous.take();
+        denied(profile, &pending);
+        pending.previous = previous;
+        pending.entry.publisher_verified = false;
+        denied(profile, &pending);
+        pending.entry.publisher_verified = true;
+        for change in [
+            (|entry: &mut Entry| entry.native_messaging_granted = false) as fn(&mut Entry),
+            |entry| entry.held_update = Some("4.1".into()),
+            |entry| entry.prepared_digest.clear(),
+            |entry| entry.access = crate::webext::Access::Sites { sites: vec![] },
+            |entry| entry.reviewed_permissions.push("activeTab".into()),
+            |entry| entry.install = ExtensionInstallId::generate().to_string(),
+        ] {
+            let mut changed = old.clone();
+            change(&mut changed);
+            save(profile, &changed);
+            denied(profile, &pending);
+        }
+        // A valid update can proceed after a fresh read of the live registry.
+        // A legacy optional grant with no verified origin must stay inactive.
+        let mut legacy = old.clone();
+        legacy.publisher_verified = false;
+        save(profile, &legacy);
+        discard(&pending);
+        let updated = update_profile(&extensions, profile, &id, &version, signed)
+            .unwrap()
+            .unwrap();
+        assert!(updated.extensions[0].publisher_verified);
+        assert!(!updated.extensions[0].native_messaging_granted);
+        let updated = update_profile(&extensions, other, &id, &version, signed)
+            .unwrap()
+            .unwrap();
+        assert!(updated.extensions[0].native_messaging_granted);
     }
 
     #[test]

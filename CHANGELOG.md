@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0 - Security
+
+- Check the focused profile again before saving a delayed site permission edit. Reject writes to private, missing or pending-deletion profiles.
+- Discard automatic extension updates if the profile, installation or reviewed state changed during preparation. Preserve native messaging access only with verified publisher history and an unchanged grant.
+- Recheck the signed MSI, release identity, version and shutdown status together before launching an update.
+- Add local Ada/SPARK proofs for the decision rules and compare their results with the Rust functions used by Octane.
+
 ## 1.7.0 - Site protection and profile permissions
 
 - Open the toolbar shield to check protection, pause or resume it for this site, hide a page element or undo a hide. The controls share the existing bookmarks row.

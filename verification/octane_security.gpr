@@ -1,0 +1,11 @@
+project Octane_Security is
+   for Languages use ("Ada");
+   for Source_Dirs use ("spark");
+   for Object_Dir use "../target/spark/obj";
+   for Exec_Dir use "../target/spark";
+   for Main use ("oracle.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use ("-gnat2022", "-gnata");
+   end Compiler;
+end Octane_Security;

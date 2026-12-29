@@ -12,7 +12,7 @@ Octane Browser is an independent, open-source web browser developed by Project O
 
 Since 1.4.1, Octane stores Windows profiles in `%APPDATA%\OctaneBrowserData`. On first launch, Octane migrates the former Edenium profile folder from `%APPDATA%\app.edenium` and preserves the `app.edenium` application identity. See [profile migration and backups](docs/octane-performance.md#profile-migration-and-backups).
 
-In 1.7.0, open the shield beside the address bar to check [site protection](docs/adblock.md), pause or resume blocking for this host and hide individual elements. **Settings → Privacy** shows the installed filter lists, update status and blocked requests. Open site details to reset a single permission. Extension upgrades preserve the site restrictions of each profile.
+Open the shield beside the address bar to check [site protection](docs/adblock.md), pause or resume blocking for this host and hide individual elements. **Settings → Privacy** shows the installed filter lists, update status and blocked requests. Open site details to reset a single permission. Extension upgrades preserve the site restrictions of each profile.
 
 On Windows, open **Extensions** in each regular profile to install Surfshark and Bitwarden independently. Each shortcut downloads the Store package for review. In **Settings → General → Network**, select **Use system proxy** for a profile where Surfshark should control routing, save, and restart Octane. Choose the location inside Surfshark. A manual HTTP or SOCKS5 proxy can also be saved per profile. **Use browser default** restores inheritance from the existing browser preference.
 
@@ -32,6 +32,8 @@ pnpm -C desktop build
 The Windows executable is `target/release/Octane Browser.exe`. The desktop bundle is produced by Tauri under `target/release/bundle/`. Build artifacts and dependency caches are ignored by Git.
 
 Run the [Windows regression suite](docs/edenium-windows-qa.md) before publishing a build. Use the [Octane release procedure](docs/octane-windows-releases.md) for the installable MSI, release signatures and rollback kit.
+
+The [local security checks](verification/README.md) prove contracts on Ada/SPARK models and compare them with Octane's Rust decisions for Windows updates, site permissions and extension updates. The Ada tools are only needed for verification.
 
 ## Contributing and contact
 

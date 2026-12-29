@@ -8,6 +8,8 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+mod policy;
+
 const KEY: &str = include_str!("../../windows/octane-update.pub");
 const RELEASES: &str = "https://github.com/Boltexx/project-octane/releases";
 const LIMIT: usize = 32768;
@@ -37,7 +39,7 @@ pub(super) struct Release {
     pub(super) raw_json: serde_json::Value,
 }
 
-fn version(text: &str) -> Result<(u8, u8, u16), String> {
+fn version(text: &str) -> Result<policy::Version, String> {
     let bad = || "expected a stable Windows Installer version".to_owned();
     let mut parts = text.split('.');
     let major = parts
@@ -91,7 +93,7 @@ fn verified_manifest(bytes: &[u8], current: &str) -> Result<Option<Release>, Str
         return Err("release does not match this product".into());
     }
     let v = &manifest.version;
-    if version(v)? <= version(current)? {
+    if !policy::newer(version(current)?, version(v)?) {
         return Ok(None);
     }
     let download_url = reqwest::Url::parse(&format!("{RELEASES}/download/v{v}/{}", asset(v)))
@@ -195,17 +197,43 @@ impl Release {
         }
     }
 
-    pub(super) fn launch(&self, bytes: &[u8], pending: &Path) -> Result<(), String> {
-        if version(&self.version)? <= version(env!("CARGO_PKG_VERSION"))? || !is_msi(bytes) {
-            return Err("refusing an invalid or older installer".into());
+    // Keep the final signature check and the bytes it authenticated together.
+    // Callers cannot hand the launcher a different buffer after verification.
+    fn installation_bytes(
+        &self,
+        artifact: &mut Artifact,
+        current: &str,
+        clean_shutdown: bool,
+    ) -> Result<Vec<u8>, String> {
+        if !clean_shutdown {
+            return Err("installation cancelled after unclean shutdown".into());
         }
+        let bytes = artifact.verified_bytes()?;
+        let evidence = policy::Evidence {
+            clean_shutdown,
+            identity_matches: self.validate(artifact).is_ok(),
+            msi_header: is_msi(&bytes),
+        };
+        if !policy::may_install(version(current)?, version(&self.version)?, evidence) {
+            return Err("refusing an older, invalid or mismatched installer".into());
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn launch(
+        &self,
+        artifact: &mut Artifact,
+        pending: &Path,
+        clean_shutdown: bool,
+    ) -> Result<(), String> {
+        let bytes = self.installation_bytes(artifact, env!("CARGO_PKG_VERSION"), clean_shutdown)?;
         let dir = pending.parent().ok_or("missing update folder")?;
         let mut file = tempfile::Builder::new()
             .prefix("octane-")
             .suffix(".msi")
             .tempfile_in(dir)
             .map_err(|_| "could not create installer")?;
-        file.write_all(bytes)
+        file.write_all(&bytes)
             .and_then(|_| file.as_file().sync_all())
             .map_err(|_| "could not save installer")?;
         let dst = pending.with_file_name(asset(&self.version));
@@ -333,7 +361,19 @@ mod tests {
         assert!(is_msi(&bytes));
         let mut artifact = Artifact::from_bytes(&bytes, KEY.trim(), &release.signature).unwrap();
         release.validate(&artifact).unwrap();
-        assert_eq!(artifact.verified_bytes().unwrap(), bytes);
+        assert!(release
+            .installation_bytes(&mut artifact, "0.0.0", false)
+            .is_err());
+        assert!(release.installation_bytes(&mut artifact, v, true).is_err());
+        assert!(release
+            .installation_bytes(&mut artifact, "255.255.65535", true)
+            .is_err());
+        assert_eq!(
+            release
+                .installation_bytes(&mut artifact, "0.0.0", true)
+                .unwrap(),
+            bytes
+        );
         bytes[512] ^= 1;
         assert!(Artifact::from_bytes(&bytes, KEY.trim(), &release.signature).is_err());
         let mut tampered: serde_json::Value = serde_json::from_slice(&signed).unwrap();

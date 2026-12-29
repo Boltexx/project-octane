@@ -88,6 +88,66 @@ fn decisions_from_a_previous_profile_cannot_change_the_new_profile() {
 }
 
 #[test]
+fn a_delayed_catalog_reply_cannot_write_after_its_authority_changes() {
+    use crate::shell::profile_deletion::{ProfileDeletionPhase, ProfileDeletionState};
+    use zephium_core::permissions::{
+        PagePermissionCatalog, PagePermissionCatalogRevision, PagePermissionKind,
+    };
+
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, _screen, operations, _queue) = ready(store.clone());
+    let profile = shell.windows.focused().unwrap().profile;
+    // Replay the store's queued response directly so Windows also exercises
+    // the catalog path used by platforms with browser-owned decisions.
+    let reply = |id: &str| Command::SitePermissionCatalogLoaded {
+        operation_id: id.into(),
+        profile,
+        origin: origin("https://meet.example"),
+        kind: PagePermissionKind::Camera,
+        decision: Some(RememberedPagePermission::Allow),
+        outcome: Box::new(PagePermissionCatalogLoadOutcome::Loaded(
+            PagePermissionCatalog::new(PagePermissionCatalogRevision::INITIAL, vec![]).unwrap(),
+        )),
+    };
+    let other = add_inactive_named_profile(&mut shell, 36_000);
+    shell.windows.focused_mut().unwrap().profile = other;
+    shell.handle(reply("switched"));
+    shell.windows.focused_mut().unwrap().profile = profile;
+    shell.profile_deletion.states.insert(
+        profile,
+        ProfileDeletionState::new(ProfileDeletionPhase::AwaitingAuthorization, None, 0),
+    );
+    shell.handle(reply("deleting"));
+    shell.handle(Command::Operation {
+        operation_id: "deleting-popup".into(),
+        command: Box::new(Command::SetSitePermission {
+            expected_profile: profile,
+            origin: origin("https://meet.example"),
+            kind: SitePermissionKind::Popups,
+            decision: Some(RememberedPagePermission::Allow),
+        }),
+    });
+    shell.profile_deletion.states.clear();
+    make_private(&mut shell);
+    shell.handle(reply("private"));
+    shell.profiles.remove(profile).unwrap();
+    shell.handle(reply("missing"));
+
+    let results = operations.lock().unwrap();
+    assert_eq!(results.len(), 5);
+    assert!(results
+        .iter()
+        .all(|op| op.outcome == OperationOutcome::Rejected
+            && op.reason == OperationReason::InvalidScope));
+    assert!(store
+        .page_permission_mutation_calls
+        .lock()
+        .unwrap()
+        .is_empty());
+    assert!(store.popup_sites.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_kind_this_platform_does_not_keep_is_refused() {
     let store = Arc::new(FakeStore::default());
     let (mut shell, _engine, _screen, operations, _queue) = ready(store.clone());

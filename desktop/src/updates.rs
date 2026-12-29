@@ -610,17 +610,7 @@ pub(crate) fn finish_after_exit(clean: bool) {
     let Some((mut parked, path)) = lock(&INSTALL_AFTER_EXIT).take() else {
         return;
     };
-    if !clean {
-        write_diagnostic(format_args!(
-            "updates: installation cancelled after unclean shutdown"
-        ));
-        explain_deferred_update();
-        return;
-    }
-    let result = parked.artifact.verified_bytes().and_then(|bytes| {
-        parked.update.validate(&parked.artifact)?;
-        parked.update.launch(&bytes, &path)
-    });
+    let result = parked.update.launch(&mut parked.artifact, &path, clean);
     if let Err(error) = result {
         write_diagnostic(format_args!("updates: install failed: {error}"));
         explain_deferred_update();

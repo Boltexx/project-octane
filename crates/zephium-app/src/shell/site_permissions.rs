@@ -18,14 +18,16 @@ use zephium_ipc::{
 
 use super::*;
 
+mod policy;
+
 /// Windows saves every prompt answer in its WebView2 profile; macOS keeps
 /// Zephium's own catalog.
 const ENGINE_KEEPS_DECISIONS: bool = cfg!(target_os = "windows");
 
-fn kinds() -> Vec<SitePermissionKind> {
+fn kinds() -> &'static [SitePermissionKind] {
     use SitePermissionKind as Kind;
     if ENGINE_KEEPS_DECISIONS {
-        vec![
+        &[
             Kind::Camera,
             Kind::Microphone,
             Kind::Geolocation,
@@ -38,7 +40,7 @@ fn kinds() -> Vec<SitePermissionKind> {
             Kind::Popups,
         ]
     } else {
-        vec![
+        &[
             Kind::Camera,
             Kind::Microphone,
             Kind::Geolocation,
@@ -91,29 +93,27 @@ fn catalog_change(
     kind: PagePermissionKind,
     decision: Option<RememberedPagePermission>,
 ) -> Option<PagePermissionChange> {
-    let current = catalog
+    let grants = catalog
         .grants()
         .iter()
-        .find(|grant| grant.origin == *origin && grant.kind == kind);
-    match (current, decision) {
-        (None, None) => None,
-        (Some(grant), Some(decision)) if grant.decision == decision => None,
-        (Some(grant), Some(decision)) => Some(PagePermissionChange::Update {
+        .map(|grant| ((&grant.origin, grant.kind), grant.decision, grant));
+    Some(match policy::plan_edit((origin, kind), decision, grants)? {
+        policy::Edit::Update(grant, decision) => PagePermissionChange::Update {
             id: grant.id,
             expected: grant.revision,
             decision,
-        }),
-        (Some(grant), None) => Some(PagePermissionChange::Delete {
+        },
+        policy::Edit::Delete(grant) => PagePermissionChange::Delete {
             id: grant.id,
             expected: grant.revision,
-        }),
-        (None, Some(decision)) => Some(PagePermissionChange::Create {
+        },
+        policy::Edit::Create(decision) => PagePermissionChange::Create {
             id: PagePermissionGrantId::generate(),
             origin: origin.clone(),
             kind,
             decision,
-        }),
-    }
+        },
+    })
 }
 
 impl Shell {
@@ -121,6 +121,27 @@ impl Shell {
         self.profiles
             .get(profile)
             .is_none_or(|profile| profile.kind == ProfileKind::Incognito)
+    }
+
+    fn site_permission_owner(
+        &self,
+        expected: ProfileId,
+        kind: SitePermissionKind,
+    ) -> Result<ProfileId, OperationReason> {
+        let scope = policy::Eligibility {
+            persistent: !self.private_profile(expected),
+            quarantined: self.profile_deletion_quarantines(expected),
+            supported: kinds().contains(&kind),
+        };
+        policy::authorize(
+            expected,
+            self.windows.focused().map(|window| window.profile),
+            scope,
+        )
+        .map_err(|reason| match reason {
+            policy::Rejection::NoFocusedWindow => OperationReason::NoFocusedWindow,
+            policy::Rejection::InvalidScope => OperationReason::InvalidScope,
+        })
     }
 
     /// Reads a saved profile's pop-up list once and hands it to the engine.
@@ -148,9 +169,9 @@ impl Shell {
     }
 
     fn set_popup_site(&mut self, profile: ProfileId, origin: PageOrigin, allowed: bool) -> bool {
-        if self.private_profile(profile) {
+        let Ok(profile) = self.site_permission_owner(profile, SitePermissionKind::Popups) else {
             return false;
-        }
+        };
         self.ensure_popup_sites(profile);
         let Some(current) = self.popup_sites.get(&profile) else {
             return false;
@@ -189,7 +210,7 @@ impl Shell {
             let _ = reply.try_send(None);
             return;
         };
-        let kinds: Vec<_> = kinds().into_iter().map(kind_view).collect();
+        let kinds: Vec<_> = kinds().iter().copied().map(kind_view).collect();
         if self.private_profile(profile) {
             let _ = reply.try_send(Some(SitePermissionsView {
                 profile: profile.to_string(),
@@ -272,21 +293,10 @@ impl Shell {
         kind: SitePermissionKind,
         decision: Option<RememberedPagePermission>,
     ) -> Option<OperationDisposition> {
-        let Some(profile) = self.windows.focused().map(|window| window.profile) else {
-            return Some(operation_result(
-                OperationOutcome::Rejected,
-                OperationReason::NoFocusedWindow,
-            ));
+        let profile = match self.site_permission_owner(expected_profile, kind) {
+            Ok(profile) => profile,
+            Err(reason) => return Some(operation_result(OperationOutcome::Rejected, reason)),
         };
-        // A prompt or reset can outlive a profile switch. The caller can only
-        // constrain the focused profile, never select another one for editing.
-        if expected_profile != profile || self.private_profile(profile) || !kinds().contains(&kind)
-        {
-            return Some(operation_result(
-                OperationOutcome::Rejected,
-                OperationReason::InvalidScope,
-            ));
-        }
         if kind == SitePermissionKind::Popups {
             // Blocking is the default for every site, so a block is a removal.
             let allowed = decision == Some(RememberedPagePermission::Allow);
@@ -376,6 +386,19 @@ impl Shell {
                 outcome,
                 reason,
             }));
+        };
+        // The store load is asynchronous. Focus, profile lifetime and deletion
+        // state may have changed since the user submitted this operation.
+        let Some(site_kind) = SitePermissionKind::from_page(kind) else {
+            return settle(
+                self,
+                OperationOutcome::Rejected,
+                OperationReason::InvalidScope,
+            );
+        };
+        let profile = match self.site_permission_owner(profile, site_kind) {
+            Ok(profile) => profile,
+            Err(reason) => return settle(self, OperationOutcome::Rejected, reason),
         };
         let PagePermissionCatalogLoadOutcome::Loaded(catalog) = outcome else {
             return settle(
