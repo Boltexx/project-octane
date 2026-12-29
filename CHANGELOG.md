@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.0 - Automation
+
+- Open Settings > Automation to edit a Lua script, provide optional input, preview its output and review the exact HTTPS destinations before opening new background tabs.
+- Try the built-in site and search examples or load and save UTF-8 `.lua` files through native dialogs. Scripts run only on request in regular profiles.
+- Run each preview in a separate, time-limited Lua process. Bind the reviewed list to the active profile with a single-use approval that expires after two minutes.
+
 ## 1.8.0 - Security
 
 - Check the focused profile again before saving a delayed site permission edit. Reject writes to private, missing or pending-deletion profiles.

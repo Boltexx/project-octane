@@ -1353,6 +1353,7 @@ fn command_is_observational_query(command: &Command) -> bool {
         Command::ContentPolicyStatus { .. }
             | Command::FocusedContentPolicyStatus { .. }
             | Command::TabLifecycle { .. }
+            | Command::AutomationContext { .. }
             | Command::BlockerStatistics { .. }
             | Command::SitePermissions { .. }
     )

@@ -959,6 +959,10 @@ impl Shell {
         };
         effects.extend(self.items.navigate(id, url.as_str()));
         let native = self.commit(effects);
+        self.admitted_page_tab(id, native)
+    }
+
+    pub(super) fn admitted_page_tab(&mut self, id: ItemId, native: NativeWork) -> Option<ItemId> {
         // A view the engine refused and no capacity wait explains is a dead
         // tab; nothing was opened.
         if native.rejected

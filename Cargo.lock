@@ -3468,6 +3468,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "octane-automation"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "serde",
+]
+
+[[package]]
 name = "olpc-cjson"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7613,7 +7621,7 @@ dependencies = [
 
 [[package]]
 name = "zephium-desktop"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "async-io",
  "base64 0.22.1",
@@ -7633,6 +7641,7 @@ dependencies = [
  "objc2-service-management",
  "objc2-user-notifications",
  "objc2-web-kit",
+ "octane-automation",
  "raw-window-handle",
  "reqwest",
  "rfd",

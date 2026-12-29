@@ -1296,6 +1296,9 @@ fn finish_unprocessed_command(command: Command, outcome: ShutdownOutcome) {
         Command::ManageTab { reply, .. } => {
             let _ = reply.try_send(false);
         }
+        Command::AutomationContext { reply, .. } | Command::AutomationOpen { reply, .. } => {
+            let _ = reply.try_send(None);
+        }
         #[cfg(feature = "work-execution")]
         Command::WorkProfileBinding { reply } => {
             let _ = reply.send(crate::AgentWorkProfileReadiness::Unavailable);

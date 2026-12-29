@@ -148,14 +148,16 @@ Use a Windows x64 development machine with locked project dependencies, the
 WiX assembly through `-WixDll`. Run from the repository root in PowerShell.
 
 ```powershell
-$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.8.0'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target\octane-1.9.0'
 pnpm -C desktop exec tauri build --features custom-protocol --no-bundle --no-sign
 if ($LASTEXITCODE) { throw 'Tauri build failed' }
+node desktop/windows/test-automation.mjs
+if ($LASTEXITCODE) { throw 'Lua worker checks failed' }
 .\desktop\windows\build-installer.ps1
 ```
 
 The script verifies the x64 executable and release version, then checks the
-per-user scope, upgrade identity, Start shortcut and SHA-256 of all six
+per-user scope, upgrade identity, Start shortcut and SHA-256 of all seven
 embedded files. It refuses to overwrite an existing MSI. The MSI expects the Windows WebView2 Runtime to be present. The separate
 [release signatures](octane-windows-releases.md) verify updates in Octane.
 The MSI itself does not carry an Authenticode certificate.

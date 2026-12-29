@@ -5,6 +5,9 @@
 )]
 
 fn main() -> std::process::ExitCode {
+    if let Some(status) = zephium_desktop_lib::automation::worker::run_if_worker() {
+        return status;
+    }
     #[cfg(all(target_os = "macos", feature = "work-product"))]
     zephium_app::work_commands::private_guard_main();
     #[cfg(all(target_os = "macos", feature = "work-integration-qa", debug_assertions))]

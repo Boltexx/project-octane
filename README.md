@@ -18,6 +18,10 @@ On Windows, open **Extensions** in each regular profile to install Surfshark and
 
 These settings affect browsing in the selected WebView2 profile. They do not configure a Windows VPN. Local tests cover proxy routing across restarts and password-manager popup targeting. Actual provider sign-in, exit regions and vault use require the [Windows extension checks](docs/windows-extension-qa.md).
 
+## Lua automation
+
+Open **Settings > Automation** in a regular profile. Pick an example, choose **Preview** and review each address before opening the tabs. [The Octane Lua API](docs/octane-automation.md) covers scripts, inputs and limits. Lua runs in a separate process and ships with Octane.
+
 ## Build on Windows
 
 Install Rust for the MSVC toolchain, Node.js and pnpm, the Visual Studio C++ build tools, and the Microsoft Edge WebView2 Runtime. Then run from this repository root:
@@ -45,4 +49,4 @@ Contact Project Octane at [info@project-octane.com](mailto:info@project-octane.c
 
 Octane Browser began as a fork of [Zephium Browser](https://github.com/zephium-browser/Zephium). We thank crynta and the Zephium contributors for the Rust and Tauri browser runtime and other code that Octane continues to use. Project Octane develops and releases the browser independently, without affiliation with or endorsement by Zephium.
 
-The source is available under the [Mozilla Public License 2.0](LICENSE). The license does not grant rights to the Zephium name or logo. Octane uses its own branding. See the [filter list notices](assets/blocker-seed/v1/NOTICE) for attribution and separate licenses.
+The source is available under the [Mozilla Public License 2.0](LICENSE). The license does not grant rights to the Zephium name or logo. Octane uses its own branding. See the [filter list notices](assets/blocker-seed/v1/NOTICE) and [Lua license](vendor/lua-5.4.9/LICENSE.txt) for attribution and separate licenses.

@@ -26,6 +26,7 @@
     search: () => import("./sections/SearchPage.svelte"),
     privacy: () => import("./sections/PrivacyPage.svelte"),
     shortcuts: () => import("./sections/KeyboardPage.svelte"),
+    automation: () => import("./sections/AutomationPage.svelte"),
     features: () => import("./sections/FeaturesPage.svelte"),
     focus: () => import("./sections/FocusPage.svelte"),
     performance: () => import("./sections/PerformancePage.svelte"),

@@ -71,9 +71,10 @@
     "copyright": "Zephium upstream contributors; Octane Browser fork",
     "category": "Productivity",
     "shortDescription": "A fast, private browser with support for Chrome extensions.",
-    "license": "MPL-2.0 AND CC-BY-SA-3.0 AND GPL-3.0-only",
+    "license": "MPL-2.0 AND CC-BY-SA-3.0 AND GPL-3.0-only AND MIT",
     "resources": {
       "../LICENSE": "licenses/Zephium-MPL-2.0.txt",
+      "../vendor/lua-5.4.9/LICENSE.txt": "licenses/Lua-MIT.txt",
       "../assets/blocker-seed/v1/LICENSE-CC-BY-SA-3.0.txt": "licenses/blocker/CC-BY-SA-3.0.txt",
       "../assets/blocker-seed/v1/LICENSE-GPL-3.0.txt": "licenses/blocker/GPL-3.0.txt",
       "../assets/blocker-seed/v1/NOTICE": "licenses/blocker/NOTICE.txt"

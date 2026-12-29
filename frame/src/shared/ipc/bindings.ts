@@ -601,6 +601,10 @@ export const commands = {
 	 *  its language's own hour cycle.
 	 */
 	systemClock24h: () => __TAURI_INVOKE<boolean | null>("system_clock_24h"),
+	automationPreview: (expectedProfile: string, source: string, input: string) => typedError<AutomationPreview, string>(__TAURI_INVOKE("automation_preview", { expectedProfile, source, input })),
+	automationApply: (expectedProfile: string, ticket: string) => typedError<number, string>(__TAURI_INVOKE("automation_apply", { expectedProfile, ticket })),
+	automationLoad: (expectedProfile: string) => typedError<string | null, string>(__TAURI_INVOKE("automation_load", { expectedProfile })),
+	automationSave: (expectedProfile: string, source: string) => typedError<boolean, string>(__TAURI_INVOKE("automation_save", { expectedProfile, source })),
 	updateStatus: () => __TAURI_INVOKE<({ state: "unavailable" }) & { retry_reason?: never; version?: never } | ({ state: "idle" }) & { retry_reason?: never; version?: never } | ({ state: "checking" }) & { retry_reason?: never; version?: never } | ({ state: "upToDate" }) & { retry_reason?: never; version?: never } | ({ state: "downloading" }) & { retry_reason?: never; version?: never } | { state: "ready"; version: string; retry_reason?: string | null } | ({ state: "manualInstall"; version: string }) & { retry_reason?: never } | ({ state: "installing" }) & { retry_reason?: never; version?: never } | ({ state: "failed" }) & { retry_reason?: never; version?: never } | null>("update_status"),
 	/**
 	 *  Checks for a newer release and downloads it. Returns the resulting status;
@@ -1013,6 +1017,12 @@ export type AccountV1 = {
 	notice: AccountNoticeV1 | null,
 	/**  Hosted calls whose charge was not confirmed when they ended. */
 	unsettled: AccountRequestV1[],
+};
+
+export type AutomationPreview = {
+	ticket: string | null,
+	urls: string[],
+	logs: string[],
 };
 
 /**

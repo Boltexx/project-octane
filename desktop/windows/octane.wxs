@@ -78,6 +78,7 @@
               <RegistryValue Root="HKCU" Key="Software\Project Octane\Installer" Name="License"
                              Type="integer" Value="1" KeyPath="yes" />
               <File Id="MPL" Source="$(var.Release)\licenses\Zephium-MPL-2.0.txt" />
+              <File Id="LuaLicense" Source="$(var.Release)\licenses\Lua-MIT.txt" />
               <RemoveFolder Id="RemoveLicenses" Directory="Licenses" On="uninstall" />
             </Component>
             <Directory Id="Blocker" Name="blocker">

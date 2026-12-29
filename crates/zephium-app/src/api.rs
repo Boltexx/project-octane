@@ -708,6 +708,21 @@ pub enum Command {
         input: String,
         new_tab: bool,
     },
+    /// Trusted chrome may give a local script a count, never the pages or
+    /// addresses behind it. The caller cannot select a different profile.
+    AutomationContext {
+        expected_profile: ProfileId,
+        reply: SyncSender<Option<usize>>,
+    },
+    /// Apply one reviewed batch to the still-focused profile. The count is
+    /// the number of new tabs created, not a network completion signal.
+    AutomationOpen {
+        expected_profile: ProfileId,
+        urls: Vec<String>,
+        /// A queued command must not outlive the caller's approval window.
+        valid_until: std::time::Instant,
+        reply: SyncSender<Option<usize>>,
+    },
     /// Finds text in the page in front; `None` ends the search.
     Find(Option<zephium_core::ports::engine::FindRequest>),
     /// Addresses handed over by another application, already admitted by

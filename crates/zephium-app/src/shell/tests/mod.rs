@@ -2398,6 +2398,7 @@ fn acknowledge_safe_discard(shell: &mut Shell, id: ItemId, probe: DiscardProbeId
 
 mod actor_integration;
 mod audio;
+mod automation;
 mod blocker;
 mod bootstrap;
 mod browsing_data;

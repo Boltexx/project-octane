@@ -94,7 +94,7 @@ pub use lookup::{NoteMatch, TaskMatch};
 pub use onboarding::{finish_onboarding, onboarding_due};
 #[cfg(feature = "work-planning")]
 pub mod work_context;
-pub use shell::{Shell, WebExtensionStatus, WebExtensionTarget};
+pub use shell::{automation_url, Shell, WebExtensionStatus, WebExtensionTarget};
 
 #[doc(hidden)]
 pub use store_reads::{ImportWork, ImportedSite, StoreReadResult};

@@ -7,3 +7,6 @@ assets/blocker-seed/v1/NOTICE text eol=lf
 
 # Unified diff context prefixes include whitespace-only lines.
 patches/*.patch whitespace=-blank-at-eol
+
+# Preserve upstream Lua files byte-for-byte, including final blank lines.
+vendor/lua-5.4.9/*.[ch] -text whitespace=-blank-at-eof linguist-vendored

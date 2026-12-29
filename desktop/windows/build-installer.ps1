@@ -40,6 +40,7 @@ $payload = @{
     OctaneExe = 'Octane Browser.exe'
     OctaneIconFile = 'octane-browser-s2.ico'
     MPL = 'licenses\Zephium-MPL-2.0.txt'
+    LuaLicense = 'licenses\Lua-MIT.txt'
     CC = 'licenses\blocker\CC-BY-SA-3.0.txt'
     GPL = 'licenses\blocker\GPL-3.0.txt'
     Notice = 'licenses\blocker\NOTICE.txt'

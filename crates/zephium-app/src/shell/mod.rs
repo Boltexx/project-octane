@@ -2,6 +2,8 @@
 
 mod archive;
 mod audio;
+mod automation;
+pub use automation::automation_url;
 mod blocked;
 mod blocker;
 mod blocker_sites;
@@ -1306,6 +1308,23 @@ impl Shell {
             }
             Command::OpenUrl { input, new_tab } => {
                 let _ = self.operation_open_url(input, new_tab);
+            }
+            Command::AutomationContext {
+                expected_profile,
+                reply,
+            } => {
+                let count = self
+                    .automation_space(expected_profile)
+                    .map(|space| self.keyboard_tabs(space).len());
+                let _ = reply.try_send(count);
+            }
+            Command::AutomationOpen {
+                expected_profile,
+                urls,
+                valid_until,
+                reply,
+            } => {
+                let _ = reply.try_send(self.automation_open(expected_profile, urls, valid_until));
             }
             Command::OpenExternal(urls) => self.open_external(urls),
             Command::Find(request) => self.find_in_page(request),

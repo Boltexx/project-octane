@@ -13,6 +13,7 @@ import {
   KeyboardIcon,
   Globe02Icon,
   ChipIcon,
+  CodeIcon,
   Briefcase02Icon,
   Clock01Icon,
   DashboardSpeed01Icon,
@@ -139,6 +140,14 @@ const allSections = [
     icon: DashboardSquare02Icon,
   },
   {
+    id: "automation",
+    group: "app",
+    title: m.section_automation,
+    description: m.section_automation_description,
+    icon: CodeIcon,
+    keyword: "Lua",
+  },
+  {
     id: "shortcuts",
     group: "app",
     title: m.section_shortcuts,
@@ -211,7 +220,8 @@ export function searchSettings(query: string) {
   const destinations = offered
     .filter(
       (section) =>
-        matches(section.title()) && !preferences.some((field) => field.section === section.id),
+        matches([section.title(), "keyword" in section ? section.keyword : ""].join(" ")) &&
+        !preferences.some((field) => field.section === section.id),
     )
     .map((section) => ({
       id: `section:${section.id}`,

@@ -67,6 +67,8 @@ pub use work::{
 
 mod about;
 mod account;
+#[doc(hidden)]
+pub mod automation;
 #[cfg(feature = "adblock-qa")]
 mod blocker_bench;
 mod blocker_service;
@@ -1910,6 +1912,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             download_open_access_settings,
             about::about_info,
             system_time::system_clock_24h,
+            automation::automation_preview,
+            automation::automation_apply,
+            automation::automation_load,
+            automation::automation_save,
             updates::update_status,
             updates::update_check,
             updates::update_relaunch,
@@ -6754,6 +6760,7 @@ pub fn run() {
         // correlated event-loop exit instead of escaping as Tauri's panic.
         .manage(ShutdownCoordinator::default())
         .manage(updates::Updates::default())
+        .manage(automation::Automation::default())
         // Storage is admitted first inside setup, but its temporary cleanup
         // owner must already exist so installation and later Shell transfer are
         // one exact, failure-observable transaction.

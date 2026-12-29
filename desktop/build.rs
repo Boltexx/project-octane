@@ -12,8 +12,9 @@ const LINUX_APP_ID: &str = "app.edenium";
 const DEVELOPMENT_IDENTIFIER: &str = "app.edenium.dev";
 const PROTECTION_QA_PROFILE: &str = "protection-qa";
 const LINUX_DESKTOP_TEMPLATE: &str = "linux/edenium.desktop.hbs";
-const PACKAGE_LICENSE: &str = "MPL-2.0 AND CC-BY-SA-3.0 AND GPL-3.0-only";
-const LEGAL_RESOURCES: [(&str, &str); 4] = [
+const PACKAGE_LICENSE: &str = "MPL-2.0 AND CC-BY-SA-3.0 AND GPL-3.0-only AND MIT";
+const LEGAL_RESOURCES: [(&str, &str); 5] = [
+    ("../vendor/lua-5.4.9/LICENSE.txt", "licenses/Lua-MIT.txt"),
     ("../LICENSE", "licenses/Zephium-MPL-2.0.txt"),
     (
         "../assets/blocker-seed/v1/LICENSE-CC-BY-SA-3.0.txt",

@@ -49,7 +49,15 @@ it("groups sections as Browser, Work and App with stable ids", async () => {
     "performance",
   ]);
   expect(listed("work")).toEqual(["work", "ai", "skills", "memory", "sites", "mcp"]);
-  expect(listed("app")).toEqual(["features", "shortcuts", "about"]);
+  expect(listed("app")).toEqual(["features", "automation", "shortcuts", "about"]);
+});
+
+it("finds the automation editor by name and by language", async () => {
+  const { searchSettings } = await import("../lib/settings-model");
+  for (const query of ["Automation", "lua", "Lua automation"]) {
+    expect(searchSettings(query).some((item) => item.section === "automation")).toBe(true);
+    expect(searchSections(query).some((item) => item.id === "automation")).toBe(true);
+  }
 });
 
 it("finds every real tab option", async () => {

@@ -140,6 +140,10 @@
       "js": 32467,
       "css": 17553
     },
+    "lazy:features/settings/components/sections/AutomationPage.svelte": {
+      "js": 12430,
+      "css": 4677
+    },
     "lazy:features/settings/components/sections/ConnectionsPage.svelte": {
       "js": 58257,
       "css": 8881
